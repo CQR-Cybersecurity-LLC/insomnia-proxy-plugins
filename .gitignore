@@ -5,3 +5,4 @@ burp/lib/
 burp/build/
 burp/.gradle/
 *.log
+repo.json
