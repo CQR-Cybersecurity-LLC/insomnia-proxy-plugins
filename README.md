@@ -1,4 +1,22 @@
-# Insomnia MCP — Proxy Plugins (Burp Suite + Caido)
+<h1 align="center">Insomnia MCP — Proxy Plugins</h1>
+
+<p align="center">
+  <img src="assets/burp-logo.png" alt="Burp Suite" height="90">
+  &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;
+  <img src="assets/caido-logo.png" alt="Caido" height="90">
+</p>
+
+<p align="center">
+  <b>Burp Suite</b> extension &nbsp;·&nbsp; <b>Caido</b> plugin &nbsp;·&nbsp;
+  one‑click bridge from your intercepting proxy to the Insomnia / Dominator MCP toolkit
+</p>
+
+<p align="center">
+  <a href="https://github.com/CQR-Cybersecurity-LLC/insomnia-proxy-plugins/releases/latest"><img alt="Release" src="https://img.shields.io/github/v/release/CQR-Cybersecurity-LLC/insomnia-proxy-plugins?sort=semver"></a>
+  <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/License-MIT-blue.svg"></a>
+</p>
+
+---
 
 Bridge your intercepting proxy to the **Insomnia / Dominator MCP** offensive
 toolkit. Right‑click any captured request and send it straight to the Insomnia
@@ -11,13 +29,56 @@ This repo ships **two sibling plugins** that speak the same standard
 [MCP](https://modelcontextprotocol.io) Streamable‑HTTP transport (JSON‑RPC 2.0
 over `POST /mcp`):
 
-| Plugin | Stack | Package | Folder |
-|---|---|---|---|
-| **Burp Suite** extension | Java / PortSwigger **Montoya** API | `burp/dist/insomnia-burp.jar` | [`burp/`](burp/) |
-| **Caido** plugin | TypeScript (frontend + backend) | `caido/dist/plugin_package.zip` | [`caido/`](caido/) |
+| | Plugin | Stack | Package | Folder |
+|---|---|---|---|---|
+| <img src="assets/burp-logo.png" height="22"> | **Burp Suite** extension | Java / PortSwigger **Montoya** API | `burp/dist/insomnia-burp.jar` | [`burp/`](burp/) |
+| <img src="assets/caido-logo.png" height="22"> | **Caido** plugin | TypeScript (frontend + backend) | `caido/dist/plugin_package.zip` | [`caido/`](caido/) |
 
 They work against the hosted **`https://mcp.insom.ai/mcp`** (with an `insom_…`
 API key) **or** a self‑hosted / local Insomnia MCP server (key optional).
+
+> **Logos** © PortSwigger (Burp Suite) and Caido respectively, used here only to
+> identify the host application each plugin targets. This project is an
+> independent integration and is not affiliated with or endorsed by either.
+
+---
+
+## ⬇️ Download
+
+**[Latest release → download page](https://github.com/CQR-Cybersecurity-LLC/insomnia-proxy-plugins/releases/latest)**
+
+| <img src="assets/burp-logo.png" height="20"> Burp Suite | <img src="assets/caido-logo.png" height="20"> Caido |
+|---|---|
+| **[insomnia-burp.jar](https://github.com/CQR-Cybersecurity-LLC/insomnia-proxy-plugins/releases/download/1.0.0/insomnia-burp.jar)** | **[plugin_package.zip](https://github.com/CQR-Cybersecurity-LLC/insomnia-proxy-plugins/releases/download/1.0.0/plugin_package.zip)** + [`.sig`](https://github.com/CQR-Cybersecurity-LLC/insomnia-proxy-plugins/releases/download/1.0.0/plugin_package.zip.sig) |
+| Load in Burp → Extensions → Add → Java | Install in Caido → Plugins → Install Package |
+
+Or clone the repo and use the pre‑built artifact in each plugin's `dist/` folder.
+
+---
+
+## What each plugin does
+
+### <img src="assets/burp-logo.png" height="20" valign="middle"> Burp Suite extension
+A native Montoya‑API extension. It adds a **"Send to Insomnia"** context menu on
+any request (Proxy history, Repeater, target tree, anywhere Burp shows a request)
+and a dedicated **Insomnia** tab. From the menu you pick an MCP tool; the captured
+request is mapped to that tool's target shape and dispatched. Results come back
+into the Insomnia tab, and any vulnerabilities the scan returns are written into
+Burp's **native Issues / Vulnerability tab** as `AuditIssue`s (full
+severity / confidence / detail / evidence / remediation), so they live alongside
+Burp's own findings. Long‑running tools are auto‑polled with a progress bar. Your
+endpoint + API key persist in Burp's per‑extension storage.
+
+### <img src="assets/caido-logo.png" height="20" valign="middle"> Caido plugin
+A frontend + backend Caido plugin (Caido SDK). It adds the same categorized
+**"Send to Insomnia"** menu on request rows and a sidebar **Insomnia** page (moon
+icon). The backend speaks MCP over `caido:http` (so outbound calls do **not** loop
+back through the Caido proxy), runs the chosen tool, and streams parsed output +
+a colour‑coded **Findings** table into the page. Settings live in Caido's plugin
+KV store.
+
+Both share the exact same tool catalog, target‑aware mapping, job‑polling, and
+output cleaning — they only differ where the host proxy's API differs.
 
 ---
 
