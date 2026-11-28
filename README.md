@@ -82,6 +82,24 @@ output cleaning — they only differ where the host proxy's API differs.
 
 ---
 
+## How it looks
+
+Right‑click any captured request → **Send to Insomnia** → pick a categorized tool
+(or "run now"). The menu only lists tools your connected server actually exposes.
+
+<table>
+<tr>
+<td align="center" width="50%"><img src="assets/burp-logo.png" height="20"><br><b>Burp Suite</b></td>
+<td align="center" width="50%"><img src="assets/caido-logo.png" height="20"><br><b>Caido</b></td>
+</tr>
+<tr>
+<td><img src="assets/menu-burp.png" alt="Send to Insomnia menu in Burp Suite"></td>
+<td><img src="assets/menu-caido.png" alt="Send to Insomnia menu in Caido"></td>
+</tr>
+</table>
+
+---
+
 ## Features (both plugins)
 
 - **Categorized, target‑aware "Send to Insomnia" menu.** Each tool receives the

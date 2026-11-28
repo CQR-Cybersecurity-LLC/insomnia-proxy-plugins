@@ -525,6 +525,17 @@ function handleSendCommand(sdk: SDK, tool: string, ctx: unknown, run = false): v
       if (t) {
         selectTool(t);
         if (run) void onRun(sdk);
+      } else {
+        // The connected server doesn't expose this tool (e.g. the cloud build
+        // gates some tools the local build has). Say so clearly instead of
+        // failing with a cryptic "Tool not found on server", and leave the
+        // request loaded so the user can pick another tool from the list.
+        const label = friendlyShort(tool);
+        setStatus(
+          `"${label}" isn't available on this server (${state.tools.length} tools loaded). ` +
+            `It may be a local-only tool. Pick another tool from the list — the request is loaded.`,
+          "#b45309",
+        );
       }
     });
   }

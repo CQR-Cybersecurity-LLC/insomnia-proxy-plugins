@@ -23,6 +23,14 @@ import java.util.function.BiConsumer;
  */
 public final class InsomniaPanel extends JPanel {
 
+    // Shared palette (kept in one place so the tab reads as one design system).
+    static final Color ACCENT = new Color(0x7c, 0x3a, 0xed);   // Insomnia purple
+    static final Color MUTED  = new Color(0x64, 0x74, 0x8b);   // slate-500
+    static final Color OK_FG  = new Color(0x16, 0xa3, 0x4a);
+    static final Color ERR_FG = new Color(0xdc, 0x26, 0x26);
+    static final Color WARN_FG = new Color(0xb4, 0x53, 0x09);
+    static final Color INFO_FG = new Color(0x25, 0x63, 0xeb);
+
     private final MontoyaApi api;
     private final McpClient client;
     private final BiConsumer<String, String> onPersist;
@@ -261,6 +269,25 @@ public final class InsomniaPanel extends JPanel {
     private String currentEndpoint() { return endpointField.getText().trim(); }
     private String currentApiKey() { return new String(apiKeyField.getPassword()).trim(); }
 
+    /**
+     * Whether the connected server actually exposes a tool by this name. Used by
+     * the context-menu builder to hide curated entries the live server doesn't
+     * have (e.g. the cloud gate strips some tools), so the menu never offers a
+     * tool that would come back "Tool not found on server".
+     *
+     * <p>Before the first successful connect {@code allTools} is empty — in that
+     * state we return {@code true} (don't hide anything) because the panel
+     * auto-connects when a request is sent, and the server will validate then.
+     */
+    public boolean serverHasTool(String name) {
+        if (allTools == null || allTools.isEmpty()) return true;
+        for (ToolDef t : allTools) if (t.name.equals(name)) return true;
+        return false;
+    }
+
+    /** True once a tools/list has been received (so menus can trust serverHasTool). */
+    public boolean toolsLoaded() { return allTools != null && !allTools.isEmpty(); }
+
     /** Persist endpoint + key explicitly (also reconfigures the client). */
     private void saveSettings() {
         String endpoint = McpClient.normalizeEndpoint(currentEndpoint());
@@ -391,64 +418,165 @@ public final class InsomniaPanel extends JPanel {
         runButton.setEnabled(true);
     }
 
+    // Params that are almost always noise for a proxy-driven call — kept out of
+    // the default (Essential) view and shown only under "Advanced". The primary
+    // target/url and any required param always stay Essential regardless.
+    private static final java.util.Set<String> ADVANCED_HINTS = java.util.Set.of(
+            "timing", "threads", "timeout", "concurrency", "rate", "delay",
+            "retries", "top", "udp", "proxy", "user_agent", "verbose", "debug",
+            "fmt", "format", "output", "report", "background", "insecure",
+            "follow_redirects", "max_depth", "depth", "limit");
+
     private void rebuildParamsForm(ToolDef tool, RequestAdapter.Extracted req) {
         paramsPanel.removeAll();
         paramInputs.clear();
+        paramsPanel.setLayout(new BoxLayout(paramsPanel, BoxLayout.Y_AXIS));
 
         Map<String, Object> prefill = (req != null) ? RequestAdapter.buildArgs(tool, req) : Map.of();
 
-        GridBagConstraints c = new GridBagConstraints();
-        c.insets = new Insets(3, 4, 3, 4);
-        c.anchor = GridBagConstraints.NORTHWEST;
-        int row = 0;
-
         if (tool.params.isEmpty()) {
-            c.gridx = 0; c.gridy = row; c.gridwidth = 2;
-            paramsPanel.add(new JLabel("This tool takes no parameters. Click Run."), c);
+            JLabel none = new JLabel("No parameters needed — just click Run.");
+            none.setForeground(MUTED);
+            none.setBorder(new EmptyBorder(8, 6, 8, 6));
+            none.setAlignmentX(Component.LEFT_ALIGNMENT);
+            paramsPanel.add(none);
+            paramsPanel.revalidate();
+            paramsPanel.repaint();
+            return;
         }
 
+        // Split into Essential vs Advanced. Essential = required, OR has a value
+        // we prefilled from the request, OR is the obvious primary target.
+        List<ToolDef.Param> essential = new ArrayList<>();
+        List<ToolDef.Param> advanced = new ArrayList<>();
         for (ToolDef.Param p : tool.params) {
-            c.gridwidth = 1;
-            c.gridx = 0; c.gridy = row; c.weightx = 0; c.fill = GridBagConstraints.NONE;
-            String labelTxt = p.name + (p.required ? " *" : "");
-            JLabel lab = new JLabel(labelTxt);
-            if (p.required) lab.setForeground(new Color(0xb4, 0x53, 0x09));
-            if (p.description != null && !p.description.isEmpty()) {
-                lab.setToolTipText("<html><body style='width:320px'>" + escapeHtml(p.description) + "</body></html>");
-            }
-            paramsPanel.add(lab, c);
-
-            c.gridx = 1; c.weightx = 1; c.fill = GridBagConstraints.HORIZONTAL;
-            JComponent input = buildInput(p, prefill.get(p.name));
-            paramInputs.put(p.name, input);
-            paramsPanel.add(input, c);
-            row++;
+            boolean prefilled = prefill.get(p.name) != null;
+            boolean primary = p.name.equalsIgnoreCase("target") || p.name.equalsIgnoreCase("url")
+                    || p.name.equalsIgnoreCase("host");
+            boolean adv = !p.required && !prefilled && !primary
+                    && ADVANCED_HINTS.contains(p.name.toLowerCase());
+            (adv ? advanced : essential).add(p);
         }
+        // If nothing qualified as essential (all optional/advanced), promote the
+        // first one so the form is never empty-looking.
+        if (essential.isEmpty() && !advanced.isEmpty()) essential.add(advanced.remove(0));
+
+        JPanel essGrid = fieldGrid(essential, prefill);
+        essGrid.setAlignmentX(Component.LEFT_ALIGNMENT);
+        paramsPanel.add(essGrid);
+
+        if (!advanced.isEmpty()) {
+            // Collapsible "Advanced" group — hidden by default so the common case
+            // is just the target field + Run.
+            final JPanel advGrid = fieldGrid(advanced, prefill);
+            advGrid.setVisible(false);
+            advGrid.setAlignmentX(Component.LEFT_ALIGNMENT);
+            final JButton toggle = new JButton("▸ Advanced (" + advanced.size() + ")");
+            toggle.setAlignmentX(Component.LEFT_ALIGNMENT);
+            toggle.setFocusPainted(false);
+            toggle.setBorderPainted(false);
+            toggle.setContentAreaFilled(false);
+            toggle.setForeground(ACCENT);
+            toggle.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
+            toggle.addActionListener(e -> {
+                boolean show = !advGrid.isVisible();
+                advGrid.setVisible(show);
+                toggle.setText((show ? "▾" : "▸") + " Advanced (" + advanced.size() + ")");
+                paramsPanel.revalidate();
+                paramsPanel.repaint();
+            });
+            paramsPanel.add(Box.createVerticalStrut(6));
+            paramsPanel.add(toggle);
+            paramsPanel.add(advGrid);
+        }
+
+        paramsPanel.add(Box.createVerticalGlue());
         paramsPanel.revalidate();
         paramsPanel.repaint();
     }
 
+    /** Build a clean two-column label/input grid for a set of params. */
+    private JPanel fieldGrid(List<ToolDef.Param> params, Map<String, Object> prefill) {
+        JPanel grid = new JPanel(new GridBagLayout());
+        grid.setOpaque(false);
+        GridBagConstraints c = new GridBagConstraints();
+        c.insets = new Insets(5, 4, 5, 6);
+        c.anchor = GridBagConstraints.WEST;
+        int row = 0;
+        for (ToolDef.Param p : params) {
+            c.gridx = 0; c.gridy = row; c.weightx = 0; c.fill = GridBagConstraints.NONE;
+            JLabel lab = new JLabel(prettyLabel(p.name));
+            lab.setFont(lab.getFont().deriveFont(Font.PLAIN));
+            if (p.required) lab.setForeground(new Color(0xb4, 0x53, 0x09));
+            String tip = (p.description != null && !p.description.isEmpty())
+                    ? p.description : (p.required ? "Required." : "Optional.");
+            lab.setToolTipText("<html><body style='width:320px'>"
+                    + escapeHtml(tip) + "</body></html>");
+            grid.add(lab, c);
+
+            c.gridx = 1; c.weightx = 1; c.fill = GridBagConstraints.HORIZONTAL;
+            JComponent input = buildInput(p, prefill.get(p.name));
+            paramInputs.put(p.name, input);
+            grid.add(input, c);
+            row++;
+        }
+        return grid;
+    }
+
+    /** "user_agent" → "User agent", "url" → "URL", with a * on required fields. */
+    private static String prettyLabel(String name) {
+        if (name == null || name.isEmpty()) return name;
+        String s = name.replace('_', ' ').trim();
+        // Keep well-known acronyms upper.
+        java.util.Map<String, String> acr = java.util.Map.of(
+                "url", "URL", "uri", "URI", "api", "API", "ip", "IP",
+                "dns", "DNS", "id", "ID", "tls", "TLS", "ssl", "SSL");
+        String low = s.toLowerCase();
+        if (acr.containsKey(low)) return acr.get(low);
+        return Character.toUpperCase(s.charAt(0)) + s.substring(1);
+    }
+
     private JComponent buildInput(ToolDef.Param p, Object prefill) {
+        Object v = prefill != null ? prefill : p.defaultValue;
+
+        // Boolean → checkbox.
         if (p.isBoolean()) {
             JCheckBox cb = new JCheckBox();
-            Object v = prefill != null ? prefill : p.defaultValue;
+            cb.setOpaque(false);
             cb.setSelected(Boolean.TRUE.equals(v) || "true".equalsIgnoreCase(String.valueOf(v)));
             return cb;
         }
-        // Long text for headers/body; single line otherwise.
+
+        // Enum → dropdown (optionals get a blank first entry so they can be unset).
+        if (p.hasEnum()) {
+            JComboBox<String> combo = new JComboBox<>();
+            if (!p.required) combo.addItem("");
+            for (String opt : p.enumValues) combo.addItem(opt);
+            String sel = v == null ? "" : String.valueOf(v);
+            combo.setSelectedItem(sel);
+            return combo;
+        }
+
+        // Multiline for free-form, potentially long fields.
         String name = p.name.toLowerCase();
         boolean multiline = name.equals("headers") || name.equals("body") || name.equals("data")
                 || name.equals("extra_args") || name.equals("modules");
-        String initial = toStr(prefill != null ? prefill : p.defaultValue);
+        String initial = toStr(v);
         if (multiline) {
-            JTextArea ta = new JTextArea(initial, 3, 30);
+            JTextArea ta = new JTextArea(initial, 3, 28);
             ta.setLineWrap(true);
             ta.setWrapStyleWord(false);
             JScrollPane sp = new JScrollPane(ta);
             sp.putClientProperty("insomnia.textarea", ta);
             return sp;
         }
-        JTextField tf = new JTextField(initial, 30);
+
+        JTextField tf = new JTextField(initial, 24);
+        // Lightweight placeholder hint from the description's first clause.
+        if (initial.isEmpty() && p.description != null && !p.description.isEmpty()) {
+            tf.setToolTipText("<html><body style='width:320px'>"
+                    + escapeHtml(p.description) + "</body></html>");
+        }
         return tf;
     }
 
@@ -472,7 +600,10 @@ public final class InsomniaPanel extends JPanel {
             return ((JCheckBox) comp).isSelected();
         }
         String text;
-        if (comp instanceof JScrollPane) {
+        if (comp instanceof JComboBox) {
+            Object sel = ((JComboBox<?>) comp).getSelectedItem();
+            text = sel == null ? "" : String.valueOf(sel);
+        } else if (comp instanceof JScrollPane) {
             Object ta = ((JScrollPane) comp).getClientProperty("insomnia.textarea");
             text = (ta instanceof JTextArea) ? ((JTextArea) ta).getText() : "";
         } else if (comp instanceof JTextField) {
@@ -730,7 +861,14 @@ public final class InsomniaPanel extends JPanel {
         ToolDef found = null;
         for (ToolDef t : allTools) if (t.name.equals(toolName)) { found = t; break; }
         if (found == null) {
-            setStatus("Tool not found on server: " + toolName, new Color(0xdc, 0x26, 0x26));
+            // The connected server doesn't expose this tool (the cloud build
+            // gates some tools the local build has). Explain clearly rather than
+            // a bare "not found", and leave the request loaded so the user can
+            // pick another tool from the list on the left.
+            setStatus("\"" + friendlyToolLabel(toolName) + "\" isn't available on this server ("
+                    + allTools.size() + " tools loaded) — it may be local-only. "
+                    + "Pick another tool from the list; your request is loaded.",
+                    new Color(0xb4, 0x53, 0x09));
             return;
         }
         // make sure it is visible in the (possibly filtered) list, then select
@@ -775,17 +913,70 @@ public final class InsomniaPanel extends JPanel {
 
     // ---------------------------------------------------------------- renderer
 
-    private static final class ToolCellRenderer extends DefaultListCellRenderer {
+    /**
+     * Two-line tool cell (bold name over a muted description) rendered with real
+     * Swing components — NOT an HTML {@code <html>…} string.
+     *
+     * <p>A previous version set the label text to {@code "<html><b>name</b><br>
+     * <span style='…'>desc</span></html>"}. Swing's {@code JLabel} only renders
+     * that as rich text when HTML is enabled, but Burp's FlatLaf/Darcula themes
+     * set {@code "html.disable"=TRUE} on list/table cell renderers for
+     * performance — so the markup showed up as <em>literal text</em> in the tool
+     * list (the reported bug). Building the cell from a {@code JPanel} with two
+     * {@code JLabel}s is theme-proof: it looks the same regardless of that flag,
+     * and it also lets us colour the description and honour selection colours
+     * correctly.
+     */
+    private static final class ToolCellRenderer implements ListCellRenderer<Object> {
+        private static final Color DESC_FG = new Color(0x64, 0x74, 0x8b);
+        private final JPanel panel = new JPanel();
+        private final JLabel nameLabel = new JLabel();
+        private final JLabel descLabel = new JLabel();
+
+        ToolCellRenderer() {
+            panel.setLayout(new BoxLayout(panel, BoxLayout.Y_AXIS));
+            panel.setBorder(new EmptyBorder(3, 6, 3, 6));
+            nameLabel.setAlignmentX(Component.LEFT_ALIGNMENT);
+            descLabel.setAlignmentX(Component.LEFT_ALIGNMENT);
+            Font base = nameLabel.getFont();
+            if (base != null) {
+                nameLabel.setFont(base.deriveFont(Font.BOLD));
+                descLabel.setFont(base.deriveFont(base.getSize2D() - 1f));
+            }
+            panel.add(nameLabel);
+            panel.add(descLabel);
+        }
+
         @Override
         public Component getListCellRendererComponent(JList<?> list, Object value, int index,
                                                       boolean isSelected, boolean cellHasFocus) {
-            JLabel l = (JLabel) super.getListCellRendererComponent(list, value, index, isSelected, cellHasFocus);
+            String name = "";
+            String desc = "";
             if (value instanceof ToolDef) {
                 ToolDef t = (ToolDef) value;
-                l.setText("<html><b>" + t.name + "</b><br><span style='color:#64748b;font-size:90%'>"
-                        + escapeHtml(t.shortDescription()) + "</span></html>");
+                name = t.name;
+                desc = t.shortDescription();
+            } else if (value != null) {
+                name = String.valueOf(value);
             }
-            return l;
+            // Plain text — never HTML — so nothing can leak tags into the UI and
+            // no theme flag can turn this into literal markup.
+            nameLabel.putClientProperty("html.disable", Boolean.TRUE);
+            descLabel.putClientProperty("html.disable", Boolean.TRUE);
+            nameLabel.setText(name);
+            descLabel.setText(desc);
+            descLabel.setVisible(!desc.isEmpty());
+
+            Color bg = isSelected ? list.getSelectionBackground() : list.getBackground();
+            Color fg = isSelected ? list.getSelectionForeground() : list.getForeground();
+            panel.setOpaque(true);
+            panel.setBackground(bg);
+            nameLabel.setForeground(fg);
+            // Keep the description readable on both the normal and selected row:
+            // muted grey normally, the selection foreground when highlighted.
+            descLabel.setForeground(isSelected ? fg : DESC_FG);
+            panel.setToolTipText(desc.isEmpty() ? null : desc);
+            return panel;
         }
     }
 }

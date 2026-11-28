@@ -31,13 +31,18 @@ export interface ParsedFinding {
 export function cleanOutput(raw: string): string {
   if (!raw) return "";
   let t = raw;
+  // 0) Stray ANSI colour escapes (non-TTY capture can leak these).
+  t = t.replace(/\x1b\[[0-9;]*[A-Za-z]/g, "");
   // 1) Leading `$ '…python…' '…insomnia.py' <subcmd> …` command echo line.
   t = t.replace(/^\$ .*?insomnia(?:\.py)?['"]?.*(?:\r?\n)/, "");
   // 2) `[exit=N]` status line the server prepends.
   t = t.replace(/^\[exit=-?\d+\]\s*(?:\r?\n)/m, "");
   // 3) Internal scan-id marker lines.
   t = t.replace(/^__SCAN_ID__:.*(?:\r?\n)?/gm, "");
-  // 4) Collapse 3+ blank lines to a single blank line.
+  // 4) Harmless server startup noise (e.g. a compat-shim import warning on some
+  //    container builds) that prepends to otherwise-clean output — not an error.
+  t = t.replace(/^\[WARNING\][^\r\n]*module not available[^\r\n]*(?:\r?\n)/gm, "");
+  // 5) Collapse 3+ blank lines to a single blank line.
   t = t.replace(/(?:\r?\n){3,}/g, "\n\n");
   return t.trim();
 }

@@ -70,6 +70,26 @@ export function allCuratedTools(): string[] {
   return CATEGORIES.flatMap((c) => c.entries.map((e) => e.tool));
 }
 
+/**
+ * The curated categories filtered to only the tools the connected server
+ * actually exposes, dropping any category left empty. This prevents the menu
+ * from offering a tool that returns "Tool not found on server" — the cloud
+ * build gates some tools the local build has (e.g. insomnia_dns / _subdomain).
+ *
+ * `available` is the set of tool names from the live tools/list. When it is
+ * empty/undefined (not connected yet) the full catalog is returned, because the
+ * plugin connects on first send and the server validates then.
+ */
+export function categoriesFor(available?: Set<string> | null): Category[] {
+  if (!available || available.size === 0) return CATEGORIES;
+  const out: Category[] = [];
+  for (const c of CATEGORIES) {
+    const entries = c.entries.filter((e) => available.has(e.tool));
+    if (entries.length > 0) out.push({ label: c.label, entries });
+  }
+  return out;
+}
+
 /** Default target shape for a tool (URL if not curated). */
 export function shapeFor(tool: string): TargetShape {
   for (const c of CATEGORIES) {

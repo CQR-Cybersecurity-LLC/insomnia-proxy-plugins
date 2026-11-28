@@ -183,6 +183,43 @@ public final class McpClientSelfTest {
                     McpClient.detectJobId("Started. job_ab12cd34ef poll with insomnia_job_result")));
             check("no job id in direct result", McpClient.detectJobId("{\"findings\":[]}") == null);
 
+            // 8. OutputFormatter: strip transport/boot noise, keep real content.
+            String noisy = "$ /usr/local/bin/python /app/insomnia.py portscan -t shop.test\n"
+                    + "[exit=0]\n"
+                    + "[WARNING] pycompat module not available: No module named 'libs'\n\n"
+                    + "PORT   STATE  SERVICE\n443    open   https\n"
+                    + "__SCAN_ID__:abc123\n";
+            String cleaned = OutputFormatter.clean(noisy);
+            check("clean: drops the $ cmd echo", !cleaned.contains("insomnia.py portscan"));
+            check("clean: drops [exit=] line", !cleaned.contains("[exit="));
+            check("clean: drops pycompat boot warning", !cleaned.contains("pycompat module not available"));
+            check("clean: drops __SCAN_ID__ marker", !cleaned.contains("__SCAN_ID__"));
+            check("clean: KEEPS real scanner output", cleaned.contains("443")
+                    && cleaned.contains("https"));
+            check("headline: not the warning line",
+                    !OutputFormatter.headline(noisy, 0).contains("pycompat"));
+
+            // 9. Enum param parsing: a schema enum becomes Param.enumValues (drives
+            //    the dropdown in the panel instead of a free-text field).
+            ToolDef enumTool = ToolDef.from(Json.obj("name", "insomnia_enum",
+                    "description", "service enum",
+                    "inputSchema", Json.obj("type", "object",
+                            "required", List.of("target"),
+                            "properties", Json.obj(
+                                    "target", Json.obj("type", "string"),
+                                    "mode", Json.obj("type", "string",
+                                            "enum", List.of("smb", "ldap", "dns", "smtp"))))));
+            ToolDef.Param modeP = enumTool.param("mode");
+            check("enum: mode has enum values", modeP != null && modeP.hasEnum());
+            check("enum: enum values parsed", modeP != null
+                    && modeP.enumValues.contains("ldap") && modeP.enumValues.size() == 4);
+            check("enum: optional-with-anyOf enum unwrapped", ToolDef.from(Json.obj(
+                    "name", "t", "description", "", "inputSchema", Json.obj("type", "object",
+                        "properties", Json.obj("preset", Json.obj("anyOf", List.of(
+                            Json.obj("type", "string", "enum", List.of("quick", "full")),
+                            Json.obj("type", "null")))))))
+                    .param("preset").enumValues.contains("full"));
+
             System.out.println("\nlast request body: " + lastBody);
         } catch (Throwable t) {
             failures++;

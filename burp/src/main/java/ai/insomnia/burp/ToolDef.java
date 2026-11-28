@@ -30,17 +30,21 @@ public final class ToolDef {
         public final boolean required;
         public final String description;
         public final Object defaultValue;
+        public final List<String> enumValues;  // allowed values (JSON-schema enum), or empty
 
-        Param(String name, String type, boolean required, String description, Object defaultValue) {
+        Param(String name, String type, boolean required, String description, Object defaultValue,
+              List<String> enumValues) {
             this.name = name;
             this.type = type;
             this.required = required;
             this.description = description;
             this.defaultValue = defaultValue;
+            this.enumValues = enumValues == null ? List.of() : enumValues;
         }
 
         public boolean isBoolean() { return "boolean".equals(type); }
         public boolean isNumeric() { return "integer".equals(type) || "number".equals(type); }
+        public boolean hasEnum() { return !enumValues.isEmpty(); }
     }
 
     @SuppressWarnings("unchecked")
@@ -70,7 +74,8 @@ public final class ToolDef {
                 String type = resolveType(pSchema);
                 String pDesc = pSchema != null ? str(pSchema.get("description")) : "";
                 Object def = pSchema != null ? pSchema.get("default") : null;
-                params.add(new Param(pName, type, required.contains(pName), pDesc, def));
+                params.add(new Param(pName, type, required.contains(pName), pDesc, def,
+                                     resolveEnum(pSchema)));
             }
         }
         // required params first, then alphabetical
@@ -98,6 +103,31 @@ public final class ToolDef {
             }
         }
         return "string";
+    }
+
+    /** Collect a JSON-schema {@code enum} list (also unwrapping anyOf/oneOf). */
+    private static List<String> resolveEnum(Map<?, ?> schema) {
+        if (schema == null) return List.of();
+        List<String> out = new ArrayList<>();
+        Object en = schema.get("enum");
+        if (en instanceof List) {
+            for (Object o : (List<?>) en) if (o != null) out.add(String.valueOf(o));
+        }
+        if (out.isEmpty()) {
+            Object anyOf = schema.get("anyOf");
+            if (anyOf == null) anyOf = schema.get("oneOf");
+            if (anyOf instanceof List) {
+                for (Object o : (List<?>) anyOf) {
+                    if (o instanceof Map) {
+                        Object e2 = ((Map<?, ?>) o).get("enum");
+                        if (e2 instanceof List) {
+                            for (Object v : (List<?>) e2) if (v != null) out.add(String.valueOf(v));
+                        }
+                    }
+                }
+            }
+        }
+        return out;
     }
 
     /** One-line summary for a dropdown/list cell. */

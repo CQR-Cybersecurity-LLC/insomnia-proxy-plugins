@@ -110,9 +110,15 @@ public final class InsomniaBurpExtension implements BurpExtension {
 
             // Categorized quick-send submenus (Recon/Network, Scan, Web, Replay).
             // Each category sends the right target shape (host/IP vs full URL).
+            // Entries the connected server doesn't expose are hidden, so the menu
+            // never offers a tool that returns "Tool not found on server" (the
+            // cloud build gates some tools the local build has). Before the first
+            // connect nothing is hidden (serverHasTool returns true).
             for (ToolCatalog.Category cat : ToolCatalog.categories()) {
                 JMenu sub = new JMenu(cat.label);
+                boolean any = false;
                 for (ToolCatalog.Entry e : cat.entries) {
+                    if (!panel.serverHasTool(e.tool)) continue;
                     String label = InsomniaPanel.friendlyToolLabel(e.tool);
                     // "load into tab for review"
                     JMenuItem open = new JMenuItem(label);
@@ -123,8 +129,9 @@ public final class InsomniaBurpExtension implements BurpExtension {
                     run.addActionListener(ev -> panel.sendToTool(e.tool, primary, /*run=*/true));
                     sub.add(run);
                     sub.addSeparator();
+                    any = true;
                 }
-                root.add(sub);
+                if (any) root.add(sub);   // drop empty categories entirely
             }
 
             root.addSeparator();
