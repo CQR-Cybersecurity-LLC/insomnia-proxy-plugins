@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<zapaddon>
+    <name>Send to Insomnia (MCP)</name>
+    <version>1.0.0</version>
+    <description>Send a captured HTTP message to the Insomnia / Dominator MCP offensive toolkit (scan, sqli, webexploit, portscan, 1day and more); run any live MCP tool from a dedicated tab and import findings into the Alerts panel.</description>
+    <author>CQR Cybersecurity LLC</author>
+    <url>https://insom.ai/en/burp-caido-plugins</url>
+    <repo>https://github.com/CQR-Cybersecurity-LLC/insomnia-proxy-plugins</repo>
+    <changes>Initial release: right-click "Send to Insomnia" on any HTTP message, a dedicated Insomnia results tab, and findings imported into ZAP's Alerts panel.</changes>
+    <status>alpha</status>
+    <extensions>
+        <extension>ai.insomnia.zap.ExtensionInsomnia</extension>
+    </extensions>
+    <dependencies>
+        <javaversion>17</javaversion>
+    </dependencies>
+    <not-before-version>2.16.0</not-before-version>
+</zapaddon>

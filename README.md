@@ -1,13 +1,16 @@
 <h1 align="center">Insomnia MCP — Proxy Plugins</h1>
 
 <p align="center">
-  <img src="assets/burp-logo.png" alt="Burp Suite" height="90">
-  &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;
-  <img src="assets/caido-logo.png" alt="Caido" height="90">
+  <img src="assets/burp-logo.png" alt="Burp Suite" height="88">
+  &nbsp;&nbsp;&nbsp;&nbsp;
+  <img src="assets/caido-logo.png" alt="Caido" height="88">
+  &nbsp;&nbsp;&nbsp;&nbsp;
+  <img src="assets/zap-logo.png" alt="OWASP ZAP" height="88">
 </p>
 
 <p align="center">
   <b>Burp Suite</b> extension &nbsp;·&nbsp; <b>Caido</b> plugin &nbsp;·&nbsp;
+  <b>OWASP ZAP</b> add-on &nbsp;·&nbsp;
   one‑click bridge from your intercepting proxy to the Insomnia / Dominator MCP toolkit
 </p>
 
@@ -25,7 +28,7 @@ enumeration, quick/full scan, 1‑day/N‑day sweep, SQLi, `webexploit`
 (XSS/RCE/SSRF/LFI/SSTI/XXE), GraphQL/API audit, JWT, CSRF, request replay — and
 run any live MCP tool from a dedicated panel.
 
-This repo ships **two sibling plugins** that speak the same standard
+This repo ships **three sibling plugins** that speak the same standard
 [MCP](https://modelcontextprotocol.io) Streamable‑HTTP transport (JSON‑RPC 2.0
 over `POST /mcp`):
 
@@ -33,13 +36,15 @@ over `POST /mcp`):
 |---|---|---|---|---|
 | <img src="assets/burp-logo.png" height="22"> | **Burp Suite** extension | Java / PortSwigger **Montoya** API | `burp/dist/insomnia-burp.jar` | [`burp/`](burp/) |
 | <img src="assets/caido-logo.png" height="22"> | **Caido** plugin | TypeScript (frontend + backend) | `caido/dist/plugin_package.zip` | [`caido/`](caido/) |
+| <img src="assets/zap-logo.png" height="22"> | **OWASP ZAP** add-on | Java / ZAP add-on API | `zap/dist/insomnia-alpha-1.zap` | [`zap/`](zap/) |
 
 They work against the hosted **`https://mcp.insom.ai/mcp`** (with an `insom_…`
 API key) **or** a self‑hosted / local Insomnia MCP server (key optional).
 
-> **Logos** © PortSwigger (Burp Suite) and Caido respectively, used here only to
-> identify the host application each plugin targets. This project is an
-> independent integration and is not affiliated with or endorsed by either.
+> **Logos** © PortSwigger (Burp Suite), Caido, and OWASP ZAP respectively, used
+> here only to identify the host application each plugin targets. This project is
+> an independent integration and is not affiliated with or endorsed by any of
+> them.
 
 ---
 
@@ -47,10 +52,10 @@ API key) **or** a self‑hosted / local Insomnia MCP server (key optional).
 
 **[Latest release → download page](https://github.com/CQR-Cybersecurity-LLC/insomnia-proxy-plugins/releases/latest)**
 
-| <img src="assets/burp-logo.png" height="20"> Burp Suite | <img src="assets/caido-logo.png" height="20"> Caido |
-|---|---|
-| **[insomnia-burp.jar](https://github.com/CQR-Cybersecurity-LLC/insomnia-proxy-plugins/releases/download/1.0.0/insomnia-burp.jar)** | **[plugin_package.zip](https://github.com/CQR-Cybersecurity-LLC/insomnia-proxy-plugins/releases/download/1.0.0/plugin_package.zip)** + [`.sig`](https://github.com/CQR-Cybersecurity-LLC/insomnia-proxy-plugins/releases/download/1.0.0/plugin_package.zip.sig) |
-| Load in Burp → Extensions → Add → Java | Install in Caido → Plugins → Install Package |
+| <img src="assets/burp-logo.png" height="20"> Burp Suite | <img src="assets/caido-logo.png" height="20"> Caido | <img src="assets/zap-logo.png" height="20"> OWASP ZAP |
+|---|---|---|
+| **[insomnia-burp.jar](https://github.com/CQR-Cybersecurity-LLC/insomnia-proxy-plugins/releases/download/1.0.0/insomnia-burp.jar)** | **[plugin_package.zip](https://github.com/CQR-Cybersecurity-LLC/insomnia-proxy-plugins/releases/download/1.0.0/plugin_package.zip)** + [`.sig`](https://github.com/CQR-Cybersecurity-LLC/insomnia-proxy-plugins/releases/download/1.0.0/plugin_package.zip.sig) | **[insomnia-alpha-1.zap](https://github.com/CQR-Cybersecurity-LLC/insomnia-proxy-plugins/releases/download/1.0.0/insomnia-alpha-1.zap)** |
+| Load in Burp → Extensions → Add → Java | Install in Caido → Plugins → Install Package | Load in ZAP → File → Load Add-on File |
 
 Or clone the repo and use the pre‑built artifact in each plugin's `dist/` folder.
 
@@ -74,11 +79,24 @@ A frontend + backend Caido plugin (Caido SDK). It adds the same categorized
 **"Send to Insomnia"** menu on request rows and a sidebar **Insomnia** page (moon
 icon). The backend speaks MCP over `caido:http` (so outbound calls do **not** loop
 back through the Caido proxy), runs the chosen tool, and streams parsed output +
-a colour‑coded **Findings** table into the page. Settings live in Caido's plugin
-KV store.
+a colour‑coded **Findings** table into the page. Findings also land in Caido's
+**native Findings view** (with a dedupe key), and the menu offers **Send to
+Replay** (Caido's hand-off) alongside the scanner actions. Status is shown with
+toasts. Settings live in Caido's plugin KV store.
 
-Both share the exact same tool catalog, target‑aware mapping, job‑polling, and
-output cleaning — they only differ where the host proxy's API differs.
+### <img src="assets/zap-logo.png" height="20" valign="middle"> OWASP ZAP add-on
+A ZAP add-on (`ExtensionAdaptor`). It adds a **"Send to Insomnia"** right-click
+menu on any HTTP message (History, Sites, Search, request/response views) and a
+dedicated **Insomnia** tab in the bottom panel. The chosen tool is dispatched over
+a plain JDK `HttpClient` (straight to your MCP endpoint, **not** through ZAP's
+proxy), and any vulnerabilities the scan returns are raised as native ZAP
+**Alerts** (`ExtensionAlert.alertFound`) with full
+risk / confidence / description / solution / evidence / CWE, deduplicated. All MCP
+I/O runs off the EDT; settings persist in ZAP's config.
+
+All three share the exact same tool catalog, target‑aware mapping, job‑polling
+(with live structured progress), and output cleaning — they only differ where the
+host proxy's API differs (findings → Burp Issues / Caido Findings / ZAP Alerts).
 
 ---
 
@@ -89,18 +107,20 @@ Right‑click any captured request → **Send to Insomnia** → pick a categoriz
 
 <table>
 <tr>
-<td align="center" width="50%"><img src="assets/burp-logo.png" height="20"><br><b>Burp Suite</b></td>
-<td align="center" width="50%"><img src="assets/caido-logo.png" height="20"><br><b>Caido</b></td>
+<td align="center" width="33%"><img src="assets/burp-logo.png" height="20"><br><b>Burp Suite</b></td>
+<td align="center" width="33%"><img src="assets/caido-logo.png" height="20"><br><b>Caido</b></td>
+<td align="center" width="33%"><img src="assets/zap-logo.png" height="20"><br><b>OWASP ZAP</b></td>
 </tr>
 <tr>
 <td><img src="assets/menu-burp.png" alt="Send to Insomnia menu in Burp Suite"></td>
 <td><img src="assets/menu-caido.png" alt="Send to Insomnia menu in Caido"></td>
+<td><img src="assets/menu-zap.png" alt="Send to Insomnia menu in OWASP ZAP"></td>
 </tr>
 </table>
 
 ---
 
-## Features (both plugins)
+## Features (all three plugins)
 
 - **Categorized, target‑aware "Send to Insomnia" menu.** Each tool receives the
   right shape of target automatically:
@@ -111,16 +131,31 @@ Right‑click any captured request → **Send to Insomnia** → pick a categoriz
     cms) → full **URL**
   - **Replay / Request** (request, http) → full **URL**
   - Network tools never get a full URL; `portscan` pre‑fills the captured port.
-- **⚡ Active scan with Insomnia** — a one‑click prompt to run the Insomnia
+  - The menu only lists tools the **connected server actually exposes** (the cloud
+    build gates some local‑only tools), so you never get "tool not found".
+- **Active scan with Insomnia** — a one‑click prompt to run the Insomnia
   vulnerability scan (`insomnia_scan`) on the selected request.
-- **Live progress.** Long/backgrounded tools (full scan, 1‑day, SAST) return a
-  `job_id` and are **auto‑polled to completion** with a live progress indicator.
-- **Findings.** In **Burp**, findings are added to the native **Issues
-  (Vulnerability) tab** as `AuditIssue`s with full detail/severity/confidence/
-  evidence/remediation. In **Caido**, a dedicated **Findings panel** shows a
-  colour‑coded severity table.
-- **Clean, parsed output.** Each command's result is cleaned of transport noise
-  and rendered in a tidy per‑command block (ASCII tables/banners preserved).
+- **Simplified input.** The parameter form splits into **Essential** vs a
+  collapsible **Advanced** group, turns schema enums into **dropdowns**, and
+  humanizes labels (`user_agent` → "User agent") — the common case is just the
+  target field + Run.
+- **Live, structured progress.** Long/backgrounded tools return a `job_id` and are
+  **auto‑polled to completion**; the progress strip shows the current **phase,
+  percentage, findings‑so‑far and open‑ports** (a **determinate** bar when the
+  server reports a percent) — not an opaque spinner.
+- **Findings, in each host's native store:**
+  - **Burp** → native **Issues (Vulnerability) tab** as `AuditIssue`s with full
+    detail / severity / confidence / evidence / remediation (deduplicated).
+  - **Caido** → native **Findings view** (with a dedupe key) **and** an in‑page
+    colour‑coded table.
+  - **ZAP** → native **Alerts tab** as `Alert`s with risk / confidence /
+    description / solution / evidence / CWE (deduplicated).
+- **Host‑native hand‑off.** **Burp** adds **Send to Repeater**; **Caido** adds
+  **Send to Replay** — alongside (not replacing) the scanner actions.
+- **Clean, parsed output.** Each result is stripped of transport noise (the
+  `$ cmd` echo, `[exit=N]`, scan‑id markers, the container boot warnings, and the
+  big ASCII‑art banner) while preserving the readable scanner tables, and a tidy
+  one‑line **summary** is surfaced.
 - **MCP credit balance.** The settings bar shows your tier + remaining credits.
 - **Settings** persist across restarts; supports both **cloud** and **local**
   servers.
@@ -154,18 +189,34 @@ Build from source (Node 18+):
 cd caido && npm install && npm run build   #  →  dist/plugin_package.zip
 ```
 
+### OWASP ZAP
+
+Pre‑built add-on: **`zap/dist/insomnia-alpha-1.zap`** →
+ZAP → **File → Load Add-on File…** → select the `.zap`. A new **Insomnia** tab
+appears in the bottom panel; set your endpoint + `insom_…` key and click
+**Connect**. Requires **ZAP 2.16+** / **Java 17**.
+
+Build from source — canonical (Gradle, for the ZAP Marketplace) or JDK‑only:
+
+```bash
+cd zap && ./gradlew buildZapAddOn     #  →  build/zapAddOn/bin/insomnia-*.zap
+# or, with only a JDK (downloads the ZAP core jar from Maven Central):
+cd zap && ./build.sh                  #  →  dist/insomnia-alpha-1.zap
+```
+
 ---
 
 ## How it works
 
-Both plugins are thin MCP clients. The captured request is mapped onto the chosen
+All three plugins are thin MCP clients. The captured request is mapped onto the chosen
 tool's parameters (target‑aware), sent as a `tools/call`, and the result is
 parsed and displayed. Backgrounded tools are polled via `insomnia_job_result`.
-The two client implementations
-([`burp/.../McpClient.java`](burp/src/main/java/ai/insomnia/burp/McpClient.java)
-and [`caido/.../mcpClient.ts`](caido/src/backend/src/mcpClient.ts)) behave
-identically: they handle `application/json` **and** `text/event-stream` (SSE)
-framing, negotiate the protocol version, and replay the `Mcp-Session-Id`.
+The three client implementations
+([`burp/.../McpClient.java`](burp/src/main/java/ai/insomnia/burp/McpClient.java),
+[`caido/.../mcpClient.ts`](caido/src/backend/src/mcpClient.ts), and
+[`zap/.../McpClient.java`](zap/src/main/java/ai/insomnia/zap/McpClient.java))
+behave identically: they handle `application/json` **and** `text/event-stream`
+(SSE) framing, negotiate the protocol version, and replay the `Mcp-Session-Id`.
 
 See each folder's README for details.
 
@@ -177,11 +228,13 @@ See each folder's README for details.
   parameters **only** to the MCP endpoint you configure (default
   `https://mcp.insom.ai/mcp`, or your own local/self‑hosted server). Nothing is
   sent anywhere else.
-- Your **API key** is stored locally — in Burp's per‑extension persistence, or in
-  Caido's plugin KV store — and sent only as the `Authorization: Bearer` header
+- Your **API key** is stored locally — in Burp's per‑extension persistence, in
+  Caido's plugin KV store, or in ZAP's config — and sent only as the
+  `Authorization: Bearer` header
   to that endpoint.
-- In **Caido**, outbound HTTP uses the backend `caido:http` fetch and is **not**
-  routed through the Caido proxy.
+- In **Caido**, outbound HTTP uses the backend `caido:http` fetch, and in **ZAP**
+  a plain JDK `HttpClient` — in both cases the call goes straight to your MCP
+  endpoint and is **not** routed through the host proxy.
 - No telemetry, analytics, or third‑party calls. Only you choose what gets
   scanned, and scans only start when you explicitly send a request or run a tool.
 
