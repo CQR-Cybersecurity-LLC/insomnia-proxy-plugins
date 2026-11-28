@@ -1,0 +1,35 @@
+plugins {
+    id 'java'
+}
+
+group = 'ai.insomnia.burp'
+version = '1.0.0'
+
+repositories {
+    mavenCentral()
+}
+
+java {
+    // Burp bundles a modern JRE; target 17 for broad compatibility.
+    toolchain {
+        languageVersion = JavaLanguageVersion.of(17)
+    }
+}
+
+dependencies {
+    // Provided by Burp at runtime — compile-only.
+    compileOnly 'net.portswigger.burp.extensions:montoya-api:2025.5'
+}
+
+tasks.named('jar') {
+    archiveBaseName = 'insomnia-burp'
+    manifest {
+        attributes(
+            'Implementation-Title': 'Insomnia MCP Burp Extension',
+            'Implementation-Version': project.version
+        )
+    }
+}
+
+// `gradle fatJar` is unnecessary — we have zero runtime deps beyond Montoya
+// (which Burp provides). The plain jar task already produces a loadable artifact.

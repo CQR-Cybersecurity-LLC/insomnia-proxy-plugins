@@ -1,0 +1,1 @@
+{"name":"insomnia-proxy-plugins","description":"Burp Suite + Caido plugins that bridge your proxy to the Insomnia / Dominator MCP offensive toolkit (port scan, subdomain/DNS enum, quick/full scan, 1day, SQLi, webexploit and more).","homepage":"https://insom.ai","private":false,"has_issues":true,"has_wiki":false,"has_projects":false}

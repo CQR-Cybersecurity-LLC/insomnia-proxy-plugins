@@ -1,0 +1,7 @@
+# Build outputs / deps (artifacts under */dist are committed intentionally)
+caido/node_modules/
+caido/package-lock.json
+burp/lib/
+burp/build/
+burp/.gradle/
+*.log
