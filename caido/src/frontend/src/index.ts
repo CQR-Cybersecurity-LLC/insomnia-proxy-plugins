@@ -16,7 +16,11 @@ import type { API } from "../../backend/src";
 import type { ToolDef } from "../../backend/src/mcpClient";
 import { CATEGORIES, friendlyShort } from "../../shared/catalog";
 import { extractFromRaw, buildArgs, type ExtractedRequest } from "../../shared/requestAdapter";
-import { formatToolOutput } from "../../shared/output";
+import { formatToolOutput, sortFindings, severityCounts, type ParsedFinding } from "../../shared/output";
+import {
+  renderLiveScan, renderMetaStrip, renderSeverityBar, renderFindingCards,
+  renderPortTable, renderRawDetails, type LiveScan,
+} from "./viz";
 
 type SDK = Caido<API>;
 
@@ -44,12 +48,14 @@ let ui: {
   loadedLabel: HTMLElement;
   importCheck: HTMLInputElement;
   results: HTMLElement;
+  viz: HTMLElement;
   progress: HTMLElement;
+  progressRow: HTMLElement;
   runBtn: HTMLButtonElement;
-  findingsBox: HTMLElement;
-  findingsBody: HTMLElement;
-  findingsCount: HTMLElement;
 };
+
+// The live-scan viz handle for the currently-running job (null when idle).
+let liveScan: LiveScan | null = null;
 
 export function init(sdk: SDK): void {
   buildPage(sdk);
@@ -124,7 +130,7 @@ function buildPage(sdk: SDK): void {
   const importRow = el("label", {}, "display:flex;align-items:center;gap:6px;font-size:12px;");
   const importCheck = el("input", { type: "checkbox", checked: true }) as HTMLInputElement;
   importRow.appendChild(importCheck);
-  importRow.appendChild(el("span", { textContent: "Show findings summary after a scan" }));
+  importRow.appendChild(el("span", { textContent: "Also add findings to Caido's native Findings view" }));
   const runBtn = el("button", { textContent: "Run tool", disabled: true }, btnStyle(true)) as HTMLButtonElement;
   right.appendChild(toolHeading);
   right.appendChild(toolDesc);
@@ -135,40 +141,49 @@ function buildPage(sdk: SDK): void {
   body.appendChild(right);
   root.appendChild(body);
 
-  // Results + progress
-  const progress = el("div", { textContent: " " }, "color:#64748b;font-size:12px;min-height:16px;");
-  root.appendChild(progress);
-  const results = el("pre", {}, "height:150px;overflow:auto;background:#f8f9fa;border:1px solid #e2e8f0;border-radius:6px;padding:8px;margin:0;font-family:monospace;font-size:12px;white-space:pre-wrap;");
-  root.appendChild(results);
+  // Results + progress. The progress strip is a real visual row: an animated
+  // spinner + a text line + an indeterminate bar (shown only while a job runs),
+  // so a long/backgrounded scan always visibly shows it is working.
+  const progressRow = el("div", {}, "display:none;align-items:center;gap:8px;min-height:18px;");
+  const spinner = el("span", {}, `display:inline-block;width:12px;height:12px;border:2px solid #e2e8f0;border-top-color:${ACCENT};border-radius:50%;animation:insomnia-spin 0.7s linear infinite;`);
+  const progress = el("div", { textContent: " " }, "color:#475569;font-size:12px;flex:1;");
+  const progressBar = el("div", { id: "insomnia-bar-track" } as Partial<HTMLDivElement>, "width:140px;height:6px;background:#f1f5f9;border-radius:3px;overflow:hidden;position:relative;");
+  // Two children: an indeterminate slider (shown when percent unknown) and a
+  // determinate fill (shown when the server reports a percentage).
+  progressBar.innerHTML =
+    `<div id="insomnia-bar-slide" style="position:absolute;left:-40%;width:40%;height:100%;background:${ACCENT};border-radius:3px;animation:insomnia-slide 1.1s ease-in-out infinite;"></div>` +
+    `<div id="insomnia-bar-fill" style="display:none;position:absolute;left:0;width:0%;height:100%;background:${ACCENT};border-radius:3px;transition:width .3s ease;"></div>`;
+  progressRow.appendChild(spinner);
+  progressRow.appendChild(progress);
+  progressRow.appendChild(progressBar);
+  root.appendChild(progressRow);
+  // Keyframes for the spinner + bar (injected once).
+  if (!document.getElementById("insomnia-kf")) {
+    const kf = el("style", { id: "insomnia-kf" } as Partial<HTMLStyleElement>);
+    kf.textContent =
+      "@keyframes insomnia-spin{to{transform:rotate(360deg)}}" +
+      "@keyframes insomnia-slide{0%{left:-40%}50%{left:60%}100%{left:100%}}";
+    document.head.appendChild(kf);
+  }
+  // The rich visualization surface. The live-scan panel and the structured
+  // result view (meta strip + severity bar + finding cards + port table +
+  // collapsible raw output) are rendered here — NOT a raw text dump.
+  const viz = el("div", {}, "flex:1;min-height:120px;overflow:auto;");
+  root.appendChild(viz);
 
-  // Findings panel (Caido has no native vuln store; parsed scan findings land here).
-  const findingsBox = el("div", {}, "display:none;flex-direction:column;border:1px solid #e2e8f0;border-radius:6px;margin-top:6px;max-height:220px;");
-  const fHead = el("div", {}, "display:flex;align-items:center;gap:8px;padding:6px 8px;border-bottom:1px solid #e2e8f0;background:#faf5ff;");
-  fHead.appendChild(moonIcon(16));
-  fHead.appendChild(el("span", { textContent: "Findings" }, `font-weight:700;color:${ACCENT};`));
-  const findingsCount = el("span", { textContent: "0" }, "color:#64748b;");
-  fHead.appendChild(findingsCount);
-  const clearF = el("button", { textContent: "Clear" }, btnStyle(false) + "margin-left:auto;");
-  clearF.addEventListener("click", () => clearFindings());
-  fHead.appendChild(clearF);
-  findingsBox.appendChild(fHead);
-  const findingsScroll = el("div", {}, "overflow:auto;");
-  const findingsTable = el("table", {}, "width:100%;border-collapse:collapse;font-size:12px;");
-  findingsTable.innerHTML =
-    "<thead><tr>" +
-    ["Severity", "Finding", "Location", "CVE"]
-      .map((h) => `<th style="text-align:left;padding:4px 8px;border-bottom:1px solid #e2e8f0;color:#64748b;">${h}</th>`)
-      .join("") +
-    "</tr></thead>";
-  const findingsBody = el("tbody", {});
-  findingsTable.appendChild(findingsBody);
-  findingsScroll.appendChild(findingsTable);
-  findingsBox.appendChild(findingsScroll);
-  root.appendChild(findingsBox);
+  // The plain console log is kept as a secondary scrollback (toggle to show it).
+  const logToggle = el("label", {}, "display:flex;align-items:center;gap:6px;font-size:11px;color:#64748b;margin-top:4px;cursor:pointer;");
+  const logCheck = el("input", { type: "checkbox" }) as HTMLInputElement;
+  logToggle.appendChild(logCheck);
+  logToggle.appendChild(el("span", { textContent: "Show raw log" }));
+  root.appendChild(logToggle);
+  const results = el("pre", {}, "display:none;height:120px;overflow:auto;background:#f8f9fa;border:1px solid #e2e8f0;border-radius:6px;padding:8px;margin:4px 0 0;font-family:monospace;font-size:12px;white-space:pre-wrap;");
+  logCheck.addEventListener("change", () => { results.style.display = logCheck.checked ? "block" : "none"; });
+  root.appendChild(results);
 
   ui = {
     endpoint, apiKey, status, balance, search, toolList, toolHeading, toolDesc, form, loadedLabel,
-    importCheck, results, progress, runBtn, findingsBox, findingsBody, findingsCount,
+    importCheck, results, viz, progress, progressRow, runBtn,
   };
 
   saveBtn.addEventListener("click", () => void onSave(sdk));
@@ -357,13 +372,22 @@ async function onRun(sdk: SDK): Promise<void> {
   }
   append(`\n▶ ${tool.name}  ${JSON.stringify(args)}\n`);
   ui.runBtn.disabled = true;
-  setStatus(`Running ${tool.name} …`, "#64748b");
+  setStatus(`Running ${friendlyShort(tool.name)} …`, "#64748b");
+  // Mount the LIVE scan visualization immediately (phase, %, findings-so-far,
+  // per-severity chips, error banner) so even a synchronous call visibly works.
+  mountLiveScan(friendlyShort(tool.name));
+  showProgress(true);
+  setProgress(`${friendlyShort(tool.name)} running …`);
 
+  const started = Date.now();
   const r = await sdk.backend.runTool(tool.name, args);
   if (!r.ok) {
     ui.runBtn.disabled = false;
+    showProgress(false);
+    clearLiveScan();
     append(`[error] ${r.error}\n`);
-    setStatus(`${tool.name} failed: ${r.error}`, "#dc2626");
+    setStatus(`${friendlyShort(tool.name)} failed: ${r.error}`, "#dc2626");
+    toast(sdk, `${friendlyShort(tool.name)} failed: ${r.error}`, "error");
     return;
   }
   if (r.jobId) {
@@ -372,31 +396,59 @@ async function onRun(sdk: SDK): Promise<void> {
     return;
   }
   ui.runBtn.disabled = false;
-  showResult(tool.name, r.result?.text ?? "", r.result?.isError ?? false);
+  showProgress(false);
+  clearLiveScan();
+  showResult(sdk, tool.name, r.result?.text ?? "", r.result?.isError ?? false, (Date.now() - started) / 1000);
+}
+
+/** Mount a fresh live-scan viz panel into the viz surface. */
+function mountLiveScan(toolName: string): void {
+  ui.viz.innerHTML = "";
+  liveScan = renderLiveScan(toolName);
+  ui.viz.appendChild(liveScan.root);
+}
+function clearLiveScan(): void {
+  liveScan = null;
 }
 
 async function pollToCompletion(sdk: SDK, toolName: string, jobId: string): Promise<void> {
-  setProgress(`${toolName} running …`);
+  showProgress(true);
+  setProgress(`${friendlyShort(toolName)} starting …`);
   let polls = 0;
   const tick = async (): Promise<void> => {
     const r = await sdk.backend.pollJob(jobId);
     if (!r.ok || !r.snapshot) {
       ui.runBtn.disabled = false;
-      setProgress(" ");
+      showProgress(false);
       append(`[error polling job] ${r.error ?? "unknown"}\n`);
+      setStatus(`${friendlyShort(toolName)} — lost the job (${r.error ?? "poll failed"})`, "#dc2626");
       return;
     }
     const s = r.snapshot;
-    let line = `${toolName} — ${s.state}`;
-    if (s.elapsedS != null) line += `  (${Math.round(s.elapsedS)}s)`;
-    if (s.progress) line += `  ${s.progress}`;
-    setProgress(line);
+    // Feed the LIVE scan visualization: phase, %, findings-so-far, open ports,
+    // per-severity chips (s.severities) and the error banner (s.errorDetected).
+    if (liveScan) {
+      liveScan.update({
+        state: s.state, phase: s.phase, percent: s.percent,
+        findingsCount: s.findingsCount, openPorts: s.openPorts, elapsedS: s.elapsedS,
+        severities: s.severities, errorDetected: s.errorDetected, lastActivity: s.lastActivity,
+      });
+    }
+    // Keep the compact strip line + status in sync too.
+    const parts = [friendlyShort(toolName), s.state];
+    if (s.elapsedS != null) parts.push(`${Math.round(s.elapsedS)}s`);
+    if (s.progress) parts.push(s.progress);
+    else if (s.lastActivity) parts.push(s.lastActivity);
+    setProgress(parts.join("  ·  "));
+    setProgressPercent(s.percent ?? null);
     const terminal = ["completed", "failed", "timed_out", "cancelled"].includes(s.state);
     if (terminal) {
       ui.runBtn.disabled = false;
-      setProgress(" ");
+      showProgress(false);
+      clearLiveScan();
       const out = s.result ?? (s.error ? `[job ${s.state}] ${s.error}` : `[job ${s.state}]`);
-      showResult(toolName, out, s.state === "failed" || s.state === "timed_out");
+      showResult(sdk, toolName, out, s.state === "failed" || s.state === "timed_out",
+        s.elapsedS, s.state);
       return;
     }
     polls++;
@@ -407,62 +459,166 @@ async function pollToCompletion(sdk: SDK, toolName: string, jobId: string): Prom
 }
 
 /**
- * Clean + format a tool result, append it to the console, push findings to the
- * findings table, and set a tidy status summary. This is the single "fancy
- * output place" every command's result flows through.
+ * Render a tool result as a RICH visualization (meta strip + severity bar +
+ * finding cards + port table + collapsible raw), push findings to Caido's native
+ * Findings view (with dedup), and set a tidy status + toast. This is the single
+ * place every result flows through — it never dumps raw transport noise.
  */
-function showResult(toolName: string, raw: string, isError: boolean): void {
+function showResult(sdk: SDK, toolName: string, raw: string, isError: boolean,
+                    durationS?: number, state?: string): void {
   const fmt = formatToolOutput(raw);
   append(`\n── ${toolName} ──\n${fmt.text}\n`);
+  ui.viz.innerHTML = "";
+
+  // Metadata strip (tool / target / duration / counts / state).
+  ui.viz.appendChild(renderMetaStrip({
+    tool: friendlyShort(toolName),
+    target: state_target(),
+    durationS,
+    findings: fmt.findings.length || undefined,
+    ports: fmt.ports.filter((p) => p.state === "open").length || undefined,
+    state: state ?? (isError ? "failed" : "completed"),
+  }));
+
   if (isError) {
+    const err = el("div", { textContent: fmt.text || "The tool returned an error result." },
+      "background:#fef2f2;border:1px solid #fecaca;color:#dc2626;border-radius:8px;padding:10px;font-size:12px;white-space:pre-wrap;");
+    ui.viz.appendChild(err);
     setStatus(`${toolName} returned an error result.`, "#b45309");
+    toast(sdk, `${friendlyShort(toolName)} returned an error`, "error");
     return;
   }
-  if (ui.importCheck.checked && fmt.findings.length > 0) {
-    renderFindings(fmt.findings);
+
+  // Findings → severity bar + expandable cards (richest view).
+  if (fmt.findings.length > 0) {
+    const sorted = sortFindings(fmt.findings);
+    const sevSec = section("Severity breakdown");
+    sevSec.appendChild(renderSeverityBar(severityCounts(sorted)));
+    ui.viz.appendChild(sevSec);
+    const fSec = section(`Findings (${sorted.length})`);
+    fSec.appendChild(renderFindingCards(sorted));
+    ui.viz.appendChild(fSec);
+    if (ui.importCheck.checked) void pushNativeFindings(sdk, toolName, sorted);
     setStatus(`${toolName} — ${fmt.summary}`, "#16a34a");
-    return;
+    toast(sdk, `${friendlyShort(toolName)}: ${fmt.summary}`, "success");
+  } else if (fmt.ports.length > 0) {
+    // Port-scan / network → open-ports table.
+    const pSec = section(`Open ports (${fmt.ports.filter((p) => p.state === "open").length})`);
+    pSec.appendChild(renderPortTable(fmt.ports));
+    ui.viz.appendChild(pSec);
+    setStatus(`${toolName} — ${fmt.summary}`, "#16a34a");
+    toast(sdk, `${friendlyShort(toolName)}: ${fmt.summary}`, "success");
+  } else {
+    // No structured data → show the cleaned text prominently (not collapsed).
+    const t = el("pre", { textContent: fmt.text }, "margin:0;background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:10px;font-family:monospace;font-size:11.5px;white-space:pre-wrap;max-height:360px;overflow:auto;color:#334155;");
+    ui.viz.appendChild(t);
+    setStatus(`${toolName} completed — ${fmt.summary}`, "#16a34a");
+    toast(sdk, `${friendlyShort(toolName)} completed — ${fmt.summary}`, "success");
   }
-  setStatus(`${toolName} completed — ${fmt.summary}`, "#16a34a");
+
+  // Always offer the raw output as a collapsible, plus a "Load full report"
+  // affordance for scan tools (which emit ASCII; the full findings JSON is
+  // retrievable via insomnia_report format=json).
+  if (fmt.findings.length > 0 || fmt.ports.length > 0) {
+    ui.viz.appendChild(renderRawDetails(fmt.text));
+  }
+  if (isScanLikeTool(toolName)) {
+    ui.viz.appendChild(reportButton(sdk, toolName));
+  }
 }
 
-type Finding = { name: string; severity: string; url: string; cve: string };
-
-const SEV_COLOR: Record<string, string> = {
-  critical: "#dc2626",
-  high: "#dc2626",
-  medium: "#b45309",
-  moderate: "#b45309",
-  low: "#2563eb",
-  info: "#64748b",
-  informational: "#64748b",
-  information: "#64748b",
-};
-
-function renderFindings(findings: Finding[]): void {
-  for (const f of findings) {
-    const tr = el("tr", {}, "border-bottom:1px solid #f1f5f9;");
-    const sevColor = SEV_COLOR[f.severity.toLowerCase()] ?? "#64748b";
-    const sevCell = el("td", {}, "padding:4px 8px;");
-    sevCell.appendChild(
-      el("span", { textContent: f.severity.toUpperCase() },
-        `color:#fff;background:${sevColor};border-radius:4px;padding:1px 6px;font-size:11px;font-weight:700;`),
-    );
-    tr.appendChild(sevCell);
-    tr.appendChild(el("td", { textContent: f.name }, "padding:4px 8px;"));
-    tr.appendChild(el("td", { textContent: truncate(f.url, 48), title: f.url }, "padding:4px 8px;color:#475569;font-family:monospace;"));
-    tr.appendChild(el("td", { textContent: f.cve }, "padding:4px 8px;color:#475569;"));
-    ui.findingsBody.appendChild(tr);
-  }
-  const total = ui.findingsBody.querySelectorAll("tr").length;
-  ui.findingsCount.textContent = String(total);
-  ui.findingsBox.style.display = "flex";
+function section(title: string): HTMLElement {
+  const s = el("div", {}, "margin-top:10px;");
+  s.appendChild(el("div", { textContent: title }, "font-size:11px;font-weight:700;color:#64748b;text-transform:uppercase;letter-spacing:.5px;margin-bottom:6px;"));
+  return s;
 }
 
-function clearFindings(): void {
-  ui.findingsBody.innerHTML = "";
-  ui.findingsCount.textContent = "0";
-  ui.findingsBox.style.display = "none";
+function state_target(): string | undefined {
+  return state.loaded ? state.loaded.url : undefined;
+}
+
+const SCAN_LIKE = new Set([
+  "insomnia_scan", "insomnia_oneday", "insomnia_cve", "insomnia_sqli", "insomnia_nosqli",
+  "insomnia_webexploit", "insomnia_api", "insomnia_graphql", "insomnia_cms",
+]);
+function isScanLikeTool(tool: string): boolean {
+  return SCAN_LIKE.has(tool);
+}
+
+/**
+ * "Load full report (JSON)" button — for scan tools that print ASCII, pull the
+ * structured report back via insomnia_report(format=json) and render real
+ * finding cards from authoritative JSON instead of best-effort text parsing.
+ */
+function reportButton(sdk: SDK, toolName: string): HTMLElement {
+  const wrap = el("div", {}, "margin-top:8px;");
+  const btn = el("button", { textContent: "Load full report (JSON) →" }, btnStyle(false) + "font-size:12px;");
+  btn.addEventListener("click", () => {
+    btn.disabled = true;
+    btn.textContent = "Loading report…";
+    void (async () => {
+      try {
+        const r = await sdk.backend.runTool("insomnia_report", { format: "json" });
+        const text = r.ok ? (r.result?.text ?? "") : "";
+        const fmt = formatToolOutput(text);
+        if (fmt.findings.length > 0) {
+          const sorted = sortFindings(fmt.findings);
+          const holder = el("div", {}, "margin-top:8px;");
+          const sevSec = section("Report severity breakdown");
+          sevSec.appendChild(renderSeverityBar(severityCounts(sorted)));
+          holder.appendChild(sevSec);
+          const fSec = section(`Report findings (${sorted.length})`);
+          fSec.appendChild(renderFindingCards(sorted));
+          holder.appendChild(fSec);
+          wrap.appendChild(holder);
+          if (ui.importCheck.checked) void pushNativeFindings(sdk, toolName, sorted);
+          toast(sdk, `Report: ${fmt.summary}`, "success");
+        } else {
+          wrap.appendChild(renderRawDetails(fmt.text || "No JSON report found. Re-run the scan with a report enabled."));
+          toast(sdk, "No structured findings in the latest report", "info");
+        }
+        btn.style.display = "none";
+      } catch (e) {
+        btn.disabled = false;
+        btn.textContent = "Load full report (JSON) →";
+        toast(sdk, `Could not load report: ${e instanceof Error ? e.message : String(e)}`, "error");
+      }
+    })();
+  });
+  wrap.appendChild(btn);
+  return wrap;
+}
+
+/**
+ * Create a native Caido Finding per parsed finding so they land in Caido's own
+ * Findings view (not only our in-page table). `dedupeKey` means re-running the
+ * same scan won't stack duplicates. Attaches to the originating request when we
+ * captured its ID. Best-effort: silently no-ops if the SDK lacks the API.
+ */
+async function pushNativeFindings(sdk: SDK, toolName: string, findings: ParsedFinding[]): Promise<void> {
+  const reqId = state.loaded?.requestId;
+  if (!reqId) return; // native findings must attach to a request id
+  const f = (sdk as unknown as { findings?: { createFinding?: (id: string, o: unknown) => Promise<unknown> } }).findings;
+  if (!f || typeof f.createFinding !== "function") return;
+  for (const fn of findings) {
+    try {
+      const title = `[Insomnia] ${fn.name}` + (fn.severity ? ` (${fn.severity})` : "");
+      const descParts = [
+        `Severity: ${fn.severity || "info"}`,
+        fn.cve ? `CVE: ${fn.cve}` : "",
+        fn.url ? `Location: ${fn.url}` : "",
+        `Reported by Insomnia MCP tool ${toolName}.`,
+      ].filter(Boolean);
+      await f.createFinding(reqId, {
+        title,
+        reporter: "Insomnia (MCP)",
+        description: descParts.join("\n"),
+        dedupeKey: `insomnia:${fn.name}:${fn.url}:${fn.cve}`,
+      });
+    } catch {
+      /* native findings are best-effort; the table + console still have them */
+    }
+  }
 }
 
 // ------------------------------------------------------------------ commands
@@ -503,6 +659,81 @@ function registerCommands(sdk: SDK): void {
   });
   sdk.menu.registerItem({ type: "Request", commandId: scanCmd, leadingIcon: "fas fa-bolt" });
   sdk.menu.registerItem({ type: "RequestRow", commandId: scanCmd, leadingIcon: "fas fa-bolt" });
+
+  // "Send to Replay" — the Caido-native analogue of Burp's Send to Repeater.
+  // Opens the captured request in a new Caido Replay tab so the user can edit +
+  // resend it by hand (distinct from sending it to the Insomnia scanner).
+  const replayCmd = "insomnia.send-to-replay";
+  sdk.commands.register(replayCmd, {
+    name: "Send to Replay (Caido)",
+    group: "Insomnia (MCP)",
+    run: (ctx) => void sendToReplay(sdk, ctx),
+  });
+  sdk.menu.registerItem({ type: "Request", commandId: replayCmd, leadingIcon: "fas fa-paper-plane" });
+  sdk.menu.registerItem({ type: "RequestRow", commandId: replayCmd, leadingIcon: "fas fa-paper-plane" });
+}
+
+/**
+ * Open the captured request in a new Caido Replay session/tab. Prefers the
+ * request's own ID (exact replay of the stored request); falls back to a raw
+ * session reconstructed from the extracted fields when no ID is present.
+ */
+async function sendToReplay(sdk: SDK, ctx: unknown): Promise<void> {
+  const ext = extractFromContext(ctx);
+  if (!ext) {
+    toast(sdk, "No request in context to send to Replay.", "warning");
+    return;
+  }
+  try {
+    const replay = (sdk as unknown as { replay?: Record<string, (...a: unknown[]) => unknown> }).replay;
+    if (!replay || typeof replay["createSession"] !== "function") {
+      toast(sdk, "This Caido version has no Replay SDK.", "warning");
+      return;
+    }
+    let session: unknown;
+    if (ext.requestId) {
+      session = await replay["createSession"]({ type: "ID", id: ext.requestId });
+    } else {
+      const raw = reconstructRaw(ext);
+      session = await replay["createSession"]({
+        type: "Raw",
+        raw,
+        connectionInfo: { host: ext.host, port: ext.port || (ext.isTls ? 443 : 80), isTLS: ext.isTls },
+      });
+    }
+    const sid = (session as Record<string, unknown>)?.["id"];
+    if (sid != null && typeof replay["openTab"] === "function") {
+      replay["openTab"](String(sid), { select: true });
+    }
+    toast(sdk, `Sent ${ext.method} ${truncate(ext.url, 40)} to Replay`, "success");
+  } catch (e) {
+    toast(sdk, `Send to Replay failed: ${e instanceof Error ? e.message : String(e)}`, "error");
+  }
+}
+
+/** Reconstruct a raw HTTP request from extracted fields (Replay raw fallback). */
+function reconstructRaw(e: ExtractedRequest): string {
+  const target = (e.path || "/") + (e.query ? (e.query.startsWith("?") ? e.query : "?" + e.query) : "");
+  const lines = [`${e.method} ${target} HTTP/1.1`];
+  const hasHost = /^host:/im.test(e.headersBlock);
+  if (!hasHost) lines.push(`Host: ${e.host}`);
+  if (e.headersBlock) lines.push(...e.headersBlock.split("\n"));
+  return lines.join("\r\n") + "\r\n\r\n" + (e.body ?? "");
+}
+
+/** Best-effort toast; falls back to the status line if the SDK lacks toasts. */
+function toast(sdk: SDK, message: string, variant: "success" | "error" | "warning" | "info"): void {
+  try {
+    const w = (sdk as unknown as { window?: { showToast?: (m: string, o?: unknown) => void } }).window;
+    if (w && typeof w.showToast === "function") {
+      w.showToast(message, { variant, duration: variant === "error" ? 6000 : 3500 });
+      return;
+    }
+  } catch {
+    /* fall through to status */
+  }
+  const color = variant === "error" ? "#dc2626" : variant === "warning" ? "#b45309" : variant === "success" ? "#16a34a" : "#2563eb";
+  setStatus(message, color);
 }
 
 function handleSendCommand(sdk: SDK, tool: string, ctx: unknown, run = false): void {
@@ -514,12 +745,17 @@ function handleSendCommand(sdk: SDK, tool: string, ctx: unknown, run = false): v
   state.loaded = ext;
   ui.loadedLabel.textContent = `Loaded: ${ext.method} ${truncate(ext.url, 70)}`;
   sdk.navigation.goTo(PAGE_PATH);
+  setStatus(
+    `Loaded ${ext.method} ${truncate(ext.url, 48)} → ${friendlyShort(tool)}${run ? " (running…)" : " — review & Run"}`,
+    "#2563eb",
+  );
   // Select the tool and prefill (connect first if needed), then optionally run.
   const found = state.tools.find((t) => t.name === tool);
   if (found) {
     selectTool(found);
     if (run) void onRun(sdk);
   } else {
+    setStatus(`Connecting to the Insomnia server to load ${friendlyShort(tool)} …`, "#64748b");
     void onConnect(sdk).then(() => {
       const t = state.tools.find((x) => x.name === tool);
       if (t) {
@@ -547,24 +783,28 @@ function extractFromContext(ctx: unknown): ExtractedRequest | null {
   const c = ctx as Record<string, unknown>;
   if (c["type"] === "RequestContext" && c["request"]) {
     const r = c["request"] as Record<string, unknown>;
-    return extractFromRaw(r["raw"] as string | undefined, {
+    const ext = extractFromRaw(r["raw"] as string | undefined, {
       host: String(r["host"] ?? ""),
       port: Number(r["port"] ?? 0),
       path: String(r["path"] ?? "/"),
       query: String(r["query"] ?? ""),
       isTls: Boolean(r["isTls"]),
     });
+    if (r["id"] != null) ext.requestId = String(r["id"]);
+    return ext;
   }
   if (c["type"] === "RequestRowContext" && Array.isArray(c["requests"]) && c["requests"].length) {
     const r = c["requests"][0] as Record<string, unknown>;
     // RequestMeta has no raw; reconstruct from meta.
-    return extractFromRaw(undefined, {
+    const ext = extractFromRaw(undefined, {
       host: String(r["host"] ?? ""),
       port: Number(r["port"] ?? 0),
       path: String(r["path"] ?? "/"),
       query: String(r["query"] ?? ""),
       isTls: Boolean(r["isTls"]),
     });
+    if (r["id"] != null) ext.requestId = String(r["id"]);
+    return ext;
   }
   return null;
 }
@@ -577,6 +817,31 @@ function setStatus(msg: string, color: string): void {
 }
 function setProgress(msg: string): void {
   ui.progress.textContent = msg;
+}
+/** Show or hide the animated progress strip (spinner + bar). */
+function showProgress(on: boolean): void {
+  ui.progressRow.style.display = on ? "flex" : "none";
+  if (!on) {
+    ui.progress.textContent = " ";
+    setProgressPercent(null); // reset to indeterminate for next run
+  }
+}
+/**
+ * Switch the progress bar between determinate (a filled width for `pct` 0–100)
+ * and indeterminate (the sliding block) when `pct` is null.
+ */
+function setProgressPercent(pct: number | null): void {
+  const slide = document.getElementById("insomnia-bar-slide");
+  const fill = document.getElementById("insomnia-bar-fill");
+  if (!slide || !fill) return;
+  if (pct == null || isNaN(pct)) {
+    slide.style.display = "block";
+    fill.style.display = "none";
+  } else {
+    slide.style.display = "none";
+    fill.style.display = "block";
+    fill.style.width = `${Math.max(0, Math.min(100, Math.round(pct)))}%`;
+  }
 }
 function append(text: string): void {
   ui.results.textContent += text;

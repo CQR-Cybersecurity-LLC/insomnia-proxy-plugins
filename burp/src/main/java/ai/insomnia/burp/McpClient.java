@@ -162,13 +162,36 @@ public final class McpClient {
     /** A single poll of insomnia_job_result, parsed into state/progress/result. */
     public static final class JobSnapshot {
         public final String state;        // running|completed|failed|timed_out|cancelled|unknown
-        public final String progress;     // free-form progress text, may be null/empty
+        public final String progress;     // composed one-line progress text, may be null/empty
         public final Double elapsedS;     // seconds running, may be null
         public final String result;       // full tool output once terminal, else null
         public final String error;        // error text if failed
+        // Structured progress fields (live server returns progress as an object):
+        public final String phase;        // e.g. "Validating targets..."
+        public final Double percent;      // 0..100 when known, else null (indeterminate)
+        public final Integer findingsCount;
+        public final Integer openPorts;
+        public final String lastActivity; // last live-output line
+        public final java.util.Map<String, Integer> severities; // {CRITICAL:..} live counts
+        public final Boolean errorDetected; // scanner error storm (traceback/import)
         public JobSnapshot(String state, String progress, Double elapsedS, String result, String error) {
+            this(state, progress, elapsedS, result, error, null, null, null, null, null, null, null);
+        }
+        public JobSnapshot(String state, String progress, Double elapsedS, String result, String error,
+                           String phase, Double percent, Integer findingsCount, Integer openPorts,
+                           String lastActivity) {
+            this(state, progress, elapsedS, result, error, phase, percent, findingsCount, openPorts,
+                    lastActivity, null, null);
+        }
+        public JobSnapshot(String state, String progress, Double elapsedS, String result, String error,
+                           String phase, Double percent, Integer findingsCount, Integer openPorts,
+                           String lastActivity, java.util.Map<String, Integer> severities,
+                           Boolean errorDetected) {
             this.state = state; this.progress = progress; this.elapsedS = elapsedS;
             this.result = result; this.error = error;
+            this.phase = phase; this.percent = percent; this.findingsCount = findingsCount;
+            this.openPorts = openPorts; this.lastActivity = lastActivity;
+            this.severities = severities; this.errorDetected = errorDetected;
         }
         public boolean isTerminal() {
             return state != null && (state.equals("completed") || state.equals("failed")
@@ -204,14 +227,81 @@ public final class McpClient {
         }
         Map<?, ?> m = (Map<?, ?>) parsed;
         String state = m.get("state") == null ? "unknown" : String.valueOf(m.get("state"));
-        String progress = m.get("progress") == null ? null : String.valueOf(m.get("progress"));
-        Double elapsed = null;
-        Object es = m.get("elapsed_s");
-        if (es instanceof Number) elapsed = ((Number) es).doubleValue();
-        else if (es != null) { try { elapsed = Double.parseDouble(String.valueOf(es)); } catch (Exception ignore) {} }
+        Double elapsed = toDouble(m.get("elapsed_s"));
         String result = m.get("result") == null ? null : String.valueOf(m.get("result"));
         String error = m.get("error") == null ? null : String.valueOf(m.get("error"));
-        return new JobSnapshot(state, progress, elapsed, result, error);
+
+        // `progress` is a STRUCTURED OBJECT on the live server:
+        //   { phase, last_activity, findings_count, open_ports, percent, severities }
+        // (older/local builds may send a plain string). Never String.valueOf() the
+        // Map — that renders "{phase=…}" garbage in the live line.
+        String phase = null, lastActivity = null, progress = null;
+        Double percent = null; Integer findings = null, openPorts = null;
+        java.util.Map<String, Integer> severities = null;
+        Boolean errorDetected = null;
+        Object progObj = m.get("progress");
+        if (progObj instanceof Map) {
+            Map<?, ?> p = (Map<?, ?>) progObj;
+            phase = p.get("phase") == null ? null : String.valueOf(p.get("phase"));
+            percent = toDouble(p.get("percent"));
+            findings = toInt(p.get("findings_count"));
+            openPorts = toInt(p.get("open_ports"));
+            lastActivity = p.get("last_activity") == null ? null : String.valueOf(p.get("last_activity"));
+            errorDetected = Boolean.TRUE.equals(p.get("error_detected"));
+            Object sevObj = p.get("severities");
+            if (sevObj instanceof Map) {
+                java.util.Map<String, Integer> sv = new java.util.LinkedHashMap<>();
+                for (Map.Entry<?, ?> e : ((Map<?, ?>) sevObj).entrySet()) {
+                    Integer n = toInt(e.getValue());
+                    if (n != null && n > 0) sv.put(String.valueOf(e.getKey()).toUpperCase(), n);
+                }
+                if (!sv.isEmpty()) severities = sv;
+            }
+            progress = buildProgressLine(phase, percent, findings, openPorts);
+        } else if (progObj != null && !String.valueOf(progObj).isEmpty()) {
+            progress = String.valueOf(progObj);
+        }
+
+        // `tail` is the live output; its last useful line is a good activity hint.
+        if (lastActivity == null) {
+            Object tail = m.get("tail");
+            if (tail instanceof List) {
+                List<?> tl = (List<?>) tail;
+                for (int i = tl.size() - 1; i >= 0; i--) {
+                    String l = tl.get(i) == null ? "" : String.valueOf(tl.get(i)).strip();
+                    if (!l.isEmpty() && !l.matches("^[\\u2588\\s]+$")
+                            && !l.matches("^[\\u2554\\u2557\\u255a\\u255d\\u2550\\u2551]+$")) {
+                        lastActivity = l;
+                        if (progress == null) progress = l;
+                        break;
+                    }
+                }
+            }
+        }
+        return new JobSnapshot(state, progress, elapsed, result, error,
+                phase, percent, findings, openPorts, lastActivity, severities, errorDetected);
+    }
+
+    private static Double toDouble(Object o) {
+        if (o instanceof Number) return ((Number) o).doubleValue();
+        if (o != null) { try { return Double.parseDouble(String.valueOf(o)); } catch (Exception ignore) {} }
+        return null;
+    }
+
+    private static Integer toInt(Object o) {
+        if (o instanceof Number) return ((Number) o).intValue();
+        if (o != null) { try { return (int) Double.parseDouble(String.valueOf(o)); } catch (Exception ignore) {} }
+        return null;
+    }
+
+    /** Compose a readable one-line progress string from structured fields. */
+    private static String buildProgressLine(String phase, Double percent, Integer findings, Integer openPorts) {
+        StringBuilder sb = new StringBuilder();
+        if (phase != null && !phase.isEmpty()) sb.append(phase);
+        if (percent != null) { if (sb.length() > 0) sb.append("  ·  "); sb.append(Math.round(percent)).append('%'); }
+        if (findings != null && findings > 0) { if (sb.length() > 0) sb.append("  ·  "); sb.append(findings).append(" findings"); }
+        if (openPorts != null && openPorts > 0) { if (sb.length() > 0) sb.append("  ·  "); sb.append(openPorts).append(" open ports"); }
+        return sb.length() == 0 ? null : sb.toString();
     }
 
     // ---------------------------------------------------------------- transport

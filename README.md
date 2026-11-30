@@ -152,10 +152,21 @@ Right‑click any captured request → **Send to Insomnia** → pick a categoriz
     description / solution / evidence / CWE (deduplicated).
 - **Host‑native hand‑off.** **Burp** adds **Send to Repeater**; **Caido** adds
   **Send to Replay** — alongside (not replacing) the scanner actions.
-- **Clean, parsed output.** Each result is stripped of transport noise (the
-  `$ cmd` echo, `[exit=N]`, scan‑id markers, the container boot warnings, and the
-  big ASCII‑art banner) while preserving the readable scanner tables, and a tidy
-  one‑line **summary** is surfaced.
+- **Rich result visualizations — not a raw dump.** Each result is parsed into a
+  readable view:
+  - a **live scan panel** while a background job runs — current **phase**, a
+    determinate/indeterminate bar, findings & open‑port counters, **per‑severity
+    chips that fill as the scan runs**, and an **error banner** if the scanner
+    trips (all from the server's structured `progress` object);
+  - a **severity breakdown bar** + **expandable finding cards** on completion
+    (severity‑coloured, with a **confidence meter**, CVE/CWE/module tags, and
+    evidence);
+  - an **open‑ports table** for port‑scan / network results;
+  - a tool/target/duration **metadata strip**, with the cleaned raw log one click
+    away. (Caido can also pull the full JSON report via `insomnia_report`.)
+- **Clean, parsed output.** Transport noise is stripped (the `$ cmd` echo,
+  `[exit=N]`, scan‑id markers, the container boot warnings, and the big ASCII‑art
+  banner) while the readable scanner tables are preserved.
 - **MCP credit balance.** The settings bar shows your tier + remaining credits.
 - **Settings** persist across restarts; supports both **cloud** and **local**
   servers.
@@ -217,6 +228,10 @@ The three client implementations
 [`zap/.../McpClient.java`](zap/src/main/java/ai/insomnia/zap/McpClient.java))
 behave identically: they handle `application/json` **and** `text/event-stream`
 (SSE) framing, negotiate the protocol version, and replay the `Mcp-Session-Id`.
+
+For the full server protocol — transports, the job system, the structured
+`progress` schema these plugins visualize, the findings schema, and cloud‑vs‑local
+behaviour — see the **[Insomnia MCP Protocol Reference](https://github.com/CQR-Cybersecurity-LLC/insomnia-mcp/blob/main/PROTOCOL.md)**.
 
 See each folder's README for details.
 

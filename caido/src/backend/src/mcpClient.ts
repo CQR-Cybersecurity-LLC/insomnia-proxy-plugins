@@ -42,7 +42,22 @@ export interface ToolCallResult {
 
 export interface JobSnapshot {
   state: string; // running|completed|failed|timed_out|cancelled|unknown
+  /** Human progress line (derived from the structured progress object). */
   progress?: string;
+  /** 0..100 when the server reports a percentage, else undefined (indeterminate). */
+  percent?: number;
+  /** Current phase label, e.g. "Validating targets...". */
+  phase?: string;
+  /** Findings discovered so far (live). */
+  findingsCount?: number;
+  /** Open ports found so far (portscan/network live). */
+  openPorts?: number;
+  /** Last live-output activity line. */
+  lastActivity?: string;
+  /** Live per-severity finding counts so far, e.g. {HIGH:3, MEDIUM:1}. */
+  severities?: Record<string, number>;
+  /** True when the server detected an error storm (traceback/import error). */
+  errorDetected?: boolean;
   elapsedS?: number;
   result?: string;
   error?: string;
@@ -167,17 +182,57 @@ export class McpClient {
       return { state: "completed", result: r.text };
     }
     const m = parsed as Record<string, unknown>;
-    const elapsed =
-      m["elapsed_s"] != null && !isNaN(Number(m["elapsed_s"]))
-        ? Number(m["elapsed_s"])
-        : undefined;
-    return {
+    const num = (v: unknown): number | undefined =>
+      v != null && !isNaN(Number(v)) ? Number(v) : undefined;
+
+    const snap: JobSnapshot = {
       state: m["state"] == null ? "unknown" : String(m["state"]),
-      progress: m["progress"] == null ? undefined : String(m["progress"]),
-      elapsedS: elapsed,
+      elapsedS: num(m["elapsed_s"]),
       result: m["result"] == null ? undefined : String(m["result"]),
       error: m["error"] == null ? undefined : String(m["error"]),
     };
+
+    // `progress` is a STRUCTURED OBJECT on the live server:
+    //   { phase, last_activity, findings_count, open_ports, percent, severities }
+    // (older/local builds may send a plain string). Handle both; never
+    // String()-ify the object (that renders "[object Object]").
+    const prog = m["progress"];
+    if (prog && typeof prog === "object") {
+      const p = prog as Record<string, unknown>;
+      snap.phase = p["phase"] == null ? undefined : String(p["phase"]);
+      snap.percent = num(p["percent"]);
+      snap.findingsCount = num(p["findings_count"]);
+      snap.openPorts = num(p["open_ports"]);
+      snap.lastActivity = p["last_activity"] == null ? undefined : String(p["last_activity"]);
+      snap.errorDetected = p["error_detected"] === true;
+      // Live per-severity counts (CRITICAL/HIGH/MEDIUM/LOW/INFO -> count).
+      const sev = p["severities"];
+      if (sev && typeof sev === "object") {
+        const out: Record<string, number> = {};
+        for (const [k, v] of Object.entries(sev as Record<string, unknown>)) {
+          const n = num(v);
+          if (n != null && n > 0) out[k.toUpperCase()] = n;
+        }
+        if (Object.keys(out).length) snap.severities = out;
+      }
+      snap.progress = buildProgressLine(snap);
+    } else if (typeof prog === "string" && prog.length > 0) {
+      snap.progress = prog;
+    }
+
+    // `tail` is the live output array; its last non-empty line is a good
+    // fallback activity indicator when there's no structured phase.
+    if (!snap.lastActivity && Array.isArray(m["tail"])) {
+      for (let i = (m["tail"] as unknown[]).length - 1; i >= 0; i--) {
+        const l = String((m["tail"] as unknown[])[i] ?? "").trim();
+        if (l && !/^[█\s]+$/.test(l) && !/^[╔╗╚╝═║]+$/.test(l)) {
+          snap.lastActivity = l;
+          if (!snap.progress) snap.progress = l;
+          break;
+        }
+      }
+    }
+    return snap;
   }
 
   // ---------------------------------------------------------------- transport
@@ -334,6 +389,17 @@ function flattenToolResult(result: unknown): ToolCallResult {
   }
   if (text === "") text = JSON.stringify(m);
   return { text: text.trim(), isError, raw: result };
+}
+
+/** Compose a readable one-line progress string from a structured snapshot. */
+function buildProgressLine(s: JobSnapshot): string {
+  const parts: string[] = [];
+  if (s.errorDetected) parts.push("⚠ error detected");
+  if (s.phase) parts.push(s.phase);
+  if (s.percent != null) parts.push(`${Math.round(s.percent)}%`);
+  if (s.findingsCount != null && s.findingsCount > 0) parts.push(`${s.findingsCount} findings`);
+  if (s.openPorts != null && s.openPorts > 0) parts.push(`${s.openPorts} open ports`);
+  return parts.join("  ·  ");
 }
 
 function firstLine(s: string): string {

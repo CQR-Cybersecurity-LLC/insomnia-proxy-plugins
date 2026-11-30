@@ -60,6 +60,8 @@ public final class InsomniaPanel extends JPanel {
 
     // results
     private final JTextArea resultsArea = new JTextArea();
+    private final ResultVizPanel vizPanel = new ResultVizPanel();
+    private final JTabbedPane resultTabs = new JTabbedPane();
     private final JButton runButton = new JButton("Run tool");
 
     // progress (for long/backgrounded tools that return a job_id)
@@ -225,14 +227,18 @@ public final class InsomniaPanel extends JPanel {
         resultsArea.setFont(new Font(Font.MONOSPACED, Font.PLAIN, 12));
         resultsArea.setLineWrap(false);
         JScrollPane sp = new JScrollPane(resultsArea);
-        sp.setBorder(BorderFactory.createTitledBorder("Result"));
+
+        // Two views: the rich VISUALIZATION (live scan strip, severity bar,
+        // finding cards, port table) and the RAW log. The viz is the default.
+        resultTabs.addTab("Visualization", vizPanel);
+        resultTabs.addTab("Raw log", sp);
 
         JPanel top = new JPanel(new FlowLayout(FlowLayout.LEFT, 6, 2));
-        top.add(new JLabel("Output:"));
+        top.add(new JLabel("Result:"));
         JButton clear = new JButton("Clear");
-        clear.addActionListener(e -> resultsArea.setText(""));
+        clear.addActionListener(e -> { resultsArea.setText(""); vizPanel.clear(); });
         top.add(clear);
-        JButton copy = new JButton("Copy");
+        JButton copy = new JButton("Copy log");
         copy.addActionListener(e -> {
             resultsArea.selectAll();
             resultsArea.copy();
@@ -241,7 +247,7 @@ public final class InsomniaPanel extends JPanel {
         top.add(copy);
         top.add(importFindingsCheck);
         p.add(top, BorderLayout.NORTH);
-        p.add(sp, BorderLayout.CENTER);
+        p.add(resultTabs, BorderLayout.CENTER);
 
         // Progress strip for long/backgrounded tools (job_id auto-poll).
         JPanel progress = new JPanel(new BorderLayout(6, 0));
@@ -662,16 +668,17 @@ public final class InsomniaPanel extends JPanel {
                     String jobId = McpClient.detectJobId(r.text);
                     if (jobId != null && !r.isError) {
                         // Backgrounded tool: it returned a job_id immediately.
-                        // Auto-poll to completion with a live progress strip.
+                        // Mount the LIVE scan visualization and auto-poll.
                         appendResult("… started background job " + jobId
                                 + " — polling for progress\n", false);
+                        vizPanel.startLive(tool.name);
                         pollJobAsync(tool, jobId, rr, baseUrl);
                         return; // runButton re-enabled when polling finishes
                     }
                     runButton.setEnabled(true);
                     appendResult("\n── " + tool.name + " ──\n"
                             + OutputFormatter.clean(r.text) + "\n", false);
-                    finalizeResult(tool, r.text, r.isError, rr, baseUrl);
+                    finalizeResult(tool, r.text, r.isError, rr, baseUrl, null);
                 } catch (Exception ex) {
                     runButton.setEnabled(true);
                     Throwable cause = ex.getCause() != null ? ex.getCause() : ex;
@@ -691,7 +698,7 @@ public final class InsomniaPanel extends JPanel {
     private void pollJobAsync(ToolDef tool, String jobId,
                               HttpRequestResponse rr, String baseUrl) {
         showProgress(true, 0, tool.name + " running …");
-        SwingWorker<McpClient.JobSnapshot, String> w = new SwingWorker<>() {
+        SwingWorker<McpClient.JobSnapshot, McpClient.JobSnapshot> w = new SwingWorker<>() {
             @Override protected McpClient.JobSnapshot doInBackground() throws Exception {
                 McpClient.JobSnapshot snap;
                 int polls = 0;
@@ -699,27 +706,41 @@ public final class InsomniaPanel extends JPanel {
                     if (isCancelled()) return null;
                     snap = client.pollJob(jobId);
                     polls++;
-                    StringBuilder line = new StringBuilder(tool.name + " — " + snap.state);
-                    if (snap.elapsedS != null) line.append("  (").append(Math.round(snap.elapsedS)).append("s)");
-                    if (snap.progress != null && !snap.progress.isEmpty())
-                        line.append("  ").append(snap.progress);
-                    publish(line.toString());
+                    // Publish the whole snapshot so process() can drive BOTH the
+                    // compact progress bar AND the live scan visualization.
+                    publish(snap);
                     if (snap.isTerminal()) return snap;
                     // Poll cadence: fast at first, then back off to 5s (bounded).
                     long waitMs = Math.min(5000L, 1500L + polls * 250L);
                     Thread.sleep(waitMs);
                 }
             }
-            @Override protected void process(List<String> chunks) {
-                if (!chunks.isEmpty()) {
-                    String last = chunks.get(chunks.size() - 1);
-                    progressLabel.setText(last);
+            @Override protected void process(List<McpClient.JobSnapshot> chunks) {
+                if (chunks.isEmpty()) return;
+                McpClient.JobSnapshot snap = chunks.get(chunks.size() - 1);
+                // Feed the rich live-scan viz (phase/%/findings/ports/severities/error).
+                vizPanel.updateLive(snap);
+                // Keep the compact progress strip in sync too.
+                StringBuilder line = new StringBuilder(friendlyShort(tool.name) + " — " + snap.state);
+                if (snap.elapsedS != null) line.append("  ·  ").append(Math.round(snap.elapsedS)).append("s");
+                if (snap.progress != null && !snap.progress.isEmpty())
+                    line.append("  ·  ").append(snap.progress);
+                else if (snap.lastActivity != null && !snap.lastActivity.isEmpty())
+                    line.append("  ·  ").append(snap.lastActivity);
+                progressLabel.setText(line.toString());
+                if (snap.percent != null) {
+                    progressBar.setIndeterminate(false);
+                    progressBar.setValue((int) Math.round(snap.percent));
+                    progressBar.setString(Math.round(snap.percent) + "%");
+                } else {
                     progressBar.setIndeterminate(true);
+                    progressBar.setString(null);
                 }
             }
             @Override protected void done() {
                 runButton.setEnabled(true);
                 showProgress(false, 0, " ");
+                vizPanel.endLive();
                 if (isCancelled()) {
                     setStatus(tool.name + " — polling stopped (job may still run on server).",
                             new Color(0xb4, 0x53, 0x09));
@@ -734,7 +755,7 @@ public final class InsomniaPanel extends JPanel {
                     appendResult("\n── " + tool.name + " ──\n"
                             + OutputFormatter.clean(out) + "\n", false);
                     boolean err = "failed".equals(snap.state) || "timed_out".equals(snap.state);
-                    finalizeResult(tool, out, err, rr, baseUrl);
+                    finalizeResult(tool, out, err, rr, baseUrl, snap.elapsedS);
                 } catch (Exception ex) {
                     Throwable cause = ex.getCause() != null ? ex.getCause() : ex;
                     appendResult("[error polling job] " + cause.getMessage() + "\n", false);
@@ -758,12 +779,22 @@ public final class InsomniaPanel extends JPanel {
      * the import box is ticked, parse findings and add them to Burp's Issues tab.
      */
     private void finalizeResult(ToolDef tool, String text, boolean isError,
-                                HttpRequestResponse rr, String baseUrl) {
+                                HttpRequestResponse rr, String baseUrl, Double durationS) {
+        // Parse once for the rich visualization (findings + ports).
+        java.util.List<Map<String, Object>> findings = findingsSink.extractFindings(text);
+        java.util.List<OutputFormatter.Port> ports = findings.isEmpty()
+                ? OutputFormatter.parsePorts(text) : java.util.List.of();
+        String target = baseUrl != null ? baseUrl : (loadedRequest != null ? loadedRequest.url : null);
+        vizPanel.showResult(tool.name, target, durationS, findings, ports,
+                OutputFormatter.clean(text), isError);
+        // Keep the viz tab in front on a fresh result.
+        resultTabs.setSelectedIndex(0);
+
         if (isError) {
             setStatus(tool.name + " returned an error result.", new Color(0xb4, 0x53, 0x09));
             return;
         }
-        if (importFindingsCheck.isSelected()) {
+        if (importFindingsCheck.isSelected() && !findings.isEmpty()) {
             try {
                 FindingsSink.Ingested ing = findingsSink.ingest(text, rr, baseUrl);
                 if (ing.count > 0) {
@@ -898,6 +929,12 @@ public final class InsomniaPanel extends JPanel {
     static String friendlyToolLabel(String toolName) {
         String base = toolName.startsWith("insomnia_") ? toolName.substring("insomnia_".length()) : toolName;
         return base.replace('_', ' ') + "  (" + toolName + ")";
+    }
+
+    /** "insomnia_portscan" -> "portscan" (compact label for status/progress lines). */
+    static String friendlyShort(String toolName) {
+        if (toolName == null) return "";
+        return toolName.startsWith("insomnia_") ? toolName.substring("insomnia_".length()) : toolName;
     }
 
     private static String toStr(Object o) { return o == null ? "" : String.valueOf(o); }

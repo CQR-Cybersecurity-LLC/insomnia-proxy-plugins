@@ -172,16 +172,26 @@ public final class McpClient {
         public final Integer findingsCount;
         public final Integer openPorts;
         public final String lastActivity; // last live-output line
+        public final java.util.Map<String, Integer> severities; // {CRITICAL:..} live counts
+        public final Boolean errorDetected; // scanner error storm (traceback/import)
         public JobSnapshot(String state, String progress, Double elapsedS, String result, String error) {
-            this(state, progress, elapsedS, result, error, null, null, null, null, null);
+            this(state, progress, elapsedS, result, error, null, null, null, null, null, null, null);
         }
         public JobSnapshot(String state, String progress, Double elapsedS, String result, String error,
                            String phase, Double percent, Integer findingsCount, Integer openPorts,
                            String lastActivity) {
+            this(state, progress, elapsedS, result, error, phase, percent, findingsCount, openPorts,
+                    lastActivity, null, null);
+        }
+        public JobSnapshot(String state, String progress, Double elapsedS, String result, String error,
+                           String phase, Double percent, Integer findingsCount, Integer openPorts,
+                           String lastActivity, java.util.Map<String, Integer> severities,
+                           Boolean errorDetected) {
             this.state = state; this.progress = progress; this.elapsedS = elapsedS;
             this.result = result; this.error = error;
             this.phase = phase; this.percent = percent; this.findingsCount = findingsCount;
             this.openPorts = openPorts; this.lastActivity = lastActivity;
+            this.severities = severities; this.errorDetected = errorDetected;
         }
         public boolean isTerminal() {
             return state != null && (state.equals("completed") || state.equals("failed")
@@ -227,6 +237,8 @@ public final class McpClient {
         // Map — that renders "{phase=…}" garbage in the live line.
         String phase = null, lastActivity = null, progress = null;
         Double percent = null; Integer findings = null, openPorts = null;
+        java.util.Map<String, Integer> severities = null;
+        Boolean errorDetected = null;
         Object progObj = m.get("progress");
         if (progObj instanceof Map) {
             Map<?, ?> p = (Map<?, ?>) progObj;
@@ -235,6 +247,16 @@ public final class McpClient {
             findings = toInt(p.get("findings_count"));
             openPorts = toInt(p.get("open_ports"));
             lastActivity = p.get("last_activity") == null ? null : String.valueOf(p.get("last_activity"));
+            errorDetected = Boolean.TRUE.equals(p.get("error_detected"));
+            Object sevObj = p.get("severities");
+            if (sevObj instanceof Map) {
+                java.util.Map<String, Integer> sv = new java.util.LinkedHashMap<>();
+                for (Map.Entry<?, ?> e : ((Map<?, ?>) sevObj).entrySet()) {
+                    Integer n = toInt(e.getValue());
+                    if (n != null && n > 0) sv.put(String.valueOf(e.getKey()).toUpperCase(), n);
+                }
+                if (!sv.isEmpty()) severities = sv;
+            }
             progress = buildProgressLine(phase, percent, findings, openPorts);
         } else if (progObj != null && !String.valueOf(progObj).isEmpty()) {
             progress = String.valueOf(progObj);
@@ -257,7 +279,7 @@ public final class McpClient {
             }
         }
         return new JobSnapshot(state, progress, elapsed, result, error,
-                phase, percent, findings, openPorts, lastActivity);
+                phase, percent, findings, openPorts, lastActivity, severities, errorDetected);
     }
 
     private static Double toDouble(Object o) {

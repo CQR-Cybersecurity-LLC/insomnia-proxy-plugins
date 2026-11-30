@@ -56,6 +56,8 @@ public final class InsomniaResultsPanel extends AbstractPanel {
     private final JLabel loadedRequestLabel = new JLabel("No request loaded");
 
     private final JTextArea resultsArea = new JTextArea();
+    private final ResultVizPanel vizPanel = new ResultVizPanel();
+    private final JTabbedPane resultTabs = new JTabbedPane();
     private final JButton runButton = new JButton("Run tool");
     private final JCheckBox importAlerts =
             new JCheckBox("Import findings into ZAP's Alerts tab", true);
@@ -186,17 +188,20 @@ public final class InsomniaResultsPanel extends AbstractPanel {
         resultsArea.setEditable(false);
         resultsArea.setFont(new Font(Font.MONOSPACED, Font.PLAIN, 12));
         JScrollPane sp = new JScrollPane(resultsArea);
-        sp.setBorder(BorderFactory.createTitledBorder("Result"));
+        // Rich VISUALIZATION (live scan strip, severity bar, finding cards, port
+        // table) + a RAW log tab. Viz is the default view.
+        resultTabs.addTab("Visualization", vizPanel);
+        resultTabs.addTab("Raw log", sp);
         JPanel top = new JPanel(new FlowLayout(FlowLayout.LEFT, 6, 2));
-        top.add(new JLabel("Output:"));
+        top.add(new JLabel("Result:"));
         JButton clear = new JButton("Clear");
-        clear.addActionListener(e -> resultsArea.setText(""));
+        clear.addActionListener(e -> { resultsArea.setText(""); vizPanel.clear(); });
         top.add(clear);
-        JButton copy = new JButton("Copy");
+        JButton copy = new JButton("Copy log");
         copy.addActionListener(e -> { resultsArea.selectAll(); resultsArea.copy(); resultsArea.select(0, 0); });
         top.add(copy);
         p.add(top, BorderLayout.NORTH);
-        p.add(sp, BorderLayout.CENTER);
+        p.add(resultTabs, BorderLayout.CENTER);
 
         JPanel progress = new JPanel(new BorderLayout(6, 0));
         progress.setBorder(new EmptyBorder(4, 2, 0, 2));
@@ -508,6 +513,7 @@ public final class InsomniaResultsPanel extends AbstractPanel {
                     ThreadUtils.invokeLater(() -> {
                         appendResult("… started background job " + jobId + " — polling for progress\n");
                         showProgress(true);
+                        vizPanel.startLive(tool.name);   // mount the live scan viz
                     });
                     pollJobLoop(tool, jobId, src, baseUrl);
                     return;
@@ -517,7 +523,7 @@ public final class InsomniaResultsPanel extends AbstractPanel {
                 ThreadUtils.invokeLater(() -> {
                     runButton.setEnabled(true);
                     appendResult("\n── " + tool.name + " ──\n" + OutputFormatter.clean(text) + "\n");
-                    finalizeResult(tool, text, err, src, baseUrl);
+                    finalizeResult(tool, text, err, src, baseUrl, null);
                 });
             } catch (Exception ex) {
                 final String msg = ex.getMessage();
@@ -553,7 +559,9 @@ public final class InsomniaResultsPanel extends AbstractPanel {
                 else if (snap.lastActivity != null && !snap.lastActivity.isEmpty()) line.append("  ·  ").append(snap.lastActivity);
                 final String text = line.toString();
                 final Integer pct = snap.percent != null ? (int) Math.round(snap.percent) : null;
+                final McpClient.JobSnapshot liveSnap = snap;
                 ThreadUtils.invokeLater(() -> {
+                    vizPanel.updateLive(liveSnap);   // feed the rich live scan viz
                     progressLabel.setText(text);
                     if (pct != null && pct >= 0 && pct <= 100) {
                         progressBar.setIndeterminate(false); progressBar.setValue(pct); progressBar.setString(pct + "%");
@@ -565,11 +573,13 @@ public final class InsomniaResultsPanel extends AbstractPanel {
                     final String out = snap.result != null ? snap.result
                             : (snap.error != null ? "[job " + snap.state + "] " + snap.error : "[job " + snap.state + "]");
                     final boolean err = "failed".equals(snap.state) || "timed_out".equals(snap.state);
+                    final Double dur = snap.elapsedS;
                     ThreadUtils.invokeLater(() -> {
                         showProgress(false);
+                        vizPanel.endLive();
                         runButton.setEnabled(true);
                         appendResult("\n── " + tool.name + " ──\n" + OutputFormatter.clean(out) + "\n");
-                        finalizeResult(tool, out, err, src, baseUrl);
+                        finalizeResult(tool, out, err, src, baseUrl, dur);
                     });
                     return;
                 }
@@ -588,9 +598,19 @@ public final class InsomniaResultsPanel extends AbstractPanel {
         }
     }
 
-    private void finalizeResult(ToolDef tool, String text, boolean isError, HttpMessage src, String baseUrl) {
+    private void finalizeResult(ToolDef tool, String text, boolean isError, HttpMessage src,
+                                String baseUrl, Double durationS) {
+        // Render the rich visualization (findings cards / severity bar / port table).
+        java.util.List<Map<String, Object>> findings = alertSink.extractFindings(text);
+        java.util.List<OutputFormatter.Port> ports = findings.isEmpty()
+                ? OutputFormatter.parsePorts(text) : java.util.List.of();
+        String target = baseUrl != null ? baseUrl : (loadedRequest != null ? loadedRequest.url : null);
+        vizPanel.showResult(tool.name, target, durationS, findings, ports,
+                OutputFormatter.clean(text), isError);
+        resultTabs.setSelectedIndex(0);
+
         if (isError) { setStatus(tool.name + " returned an error result.", WARN_FG); return; }
-        if (importAlerts.isSelected()) {
+        if (importAlerts.isSelected() && !findings.isEmpty()) {
             try {
                 AlertSink.Ingested ing = alertSink.ingest(text, src, baseUrl);
                 if (ing.count > 0) {

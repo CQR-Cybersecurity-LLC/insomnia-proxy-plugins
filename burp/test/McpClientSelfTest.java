@@ -73,11 +73,21 @@ public final class McpClientSelfTest {
                 Object params = m.get("params");
                 String toolName = String.valueOf(((Map<?, ?>) params).get("name"));
                 Object a = ((Map<?, ?>) params).get("arguments");
+                String text;
+                if ("insomnia_job_result".equals(toolName)) {
+                    // Structured job snapshot — `progress` is an OBJECT (live shape).
+                    text = "{\"job_id\":\"job_15ec8c26d3\",\"state\":\"running\",\"elapsed_s\":3.2,"
+                            + "\"progress\":{\"phase\":\"Validating targets...\","
+                            + "\"last_activity\":\"[*] Validating targets...\",\"findings_count\":2,"
+                            + "\"open_ports\":5,\"percent\":45,\"severities\":{}},"
+                            + "\"tail\":[\"[*] Validating targets...\"]}";
+                } else {
+                    text = "called " + toolName + " with " + Json.write(a);
+                }
                 respJson = Json.write(Json.obj(
                         "jsonrpc", "2.0", "id", id,
                         "result", Json.obj(
-                                "content", List.of(Json.obj("type", "text",
-                                        "text", "called " + toolName + " with " + Json.write(a))),
+                                "content", List.of(Json.obj("type", "text", "text", text)),
                                 "isError", false)));
             } else {
                 respJson = Json.write(Json.obj("jsonrpc", "2.0", "id", id,
@@ -219,6 +229,108 @@ public final class McpClientSelfTest {
                             Json.obj("type", "string", "enum", List.of("quick", "full")),
                             Json.obj("type", "null")))))))
                     .param("preset").enumValues.contains("full"));
+
+            // 10. Boot-noise: BOTH the pycompat AND the i18n warning lines are
+            //     stripped (the real server emits two), and the big ASCII banner.
+            String twoWarn = "$ /usr/local/bin/python /app/insomnia.py alive -t h\n"
+                    + "[exit=0]\n"
+                    + "[WARNING] pycompat module not available: No module named 'libs'\n"
+                    + "[!] Warning: i18n module not available, --language flag ignored\n\n"
+                    + "████████\n"
+                    + "          INSOMNIA Cybersecurity Suite\n"
+                    + "                Platform: Linux\n"
+                    + "╔═══╗\n"
+                    + "  Cybersecurity Suite v3.7.0  \n"
+                    + "╚═══╝\n\n"
+                    + "  Alive: 1/1  |  Dead: 0  |  Rate: 100%\n";
+            String cl2 = OutputFormatter.clean(twoWarn);
+            check("clean: drops i18n warning (2nd boot line)", !cl2.contains("i18n module not available"));
+            check("clean: drops pycompat (1st boot line)", !cl2.contains("pycompat"));
+            check("clean: drops the solid-block banner row", !cl2.contains("███"));
+            check("clean: drops 'Cybersecurity Suite vX' card", !cl2.contains("Cybersecurity Suite v3.7.0"));
+            check("clean: drops 'Platform: Linux' tagline", !cl2.contains("Platform: Linux"));
+            check("clean: KEEPS the alive status line", cl2.contains("Alive: 1/1"));
+            check("summary: bar-status line surfaced",
+                    OutputFormatter.summarize(cl2, 0).startsWith("Alive: 1/1"));
+
+            // 11. Summary variants: "[+] Total:" and "Section (N):".
+            check("summary: [+] Total line",
+                    OutputFormatter.summarize("noise\n[+] Total: 134 unique URLs\nmore", 0)
+                            .equals("Total: 134 unique URLs"));
+            check("summary: Section (N) count",
+                    OutputFormatter.summarize("blah\nSubdomains (6):\n  a\n  b", 0).equals("Subdomains (6)"));
+
+            // 12. Structured job progress: progress is an OBJECT, not a string.
+            //     pollJob must parse phase/percent/findings_count (NOT "[object...]").
+            // A representative job_result envelope (live server shape): the key
+            // point is `progress` is an OBJECT, which must be parsed field-wise.
+            String jobEnvelope = "{\"job_id\":\"job_15ec8c26d3\",\"state\":\"running\","
+                    + "\"elapsed_s\":3.2,\"progress\":{\"phase\":\"Validating targets...\","
+                    + "\"last_activity\":\"[*] Validating targets...\",\"findings_count\":2,"
+                    + "\"open_ports\":5,\"percent\":45,\"severities\":{}},"
+                    + "\"tail\":[\"███\",\"[*] Validating targets...\"]}";
+            // Parse via the same path pollJob uses (parse object, read fields).
+            Object je = Json.parse(jobEnvelope);
+            @SuppressWarnings("unchecked")
+            Map<String,Object> jm = (Map<String,Object>) je;
+            Object progO = jm.get("progress");
+            check("job: progress is a JSON object (not string)", progO instanceof Map);
+            @SuppressWarnings("unchecked")
+            Map<String,Object> pj = (Map<String,Object>) progO;
+            check("job: phase parsed", "Validating targets...".equals(String.valueOf(pj.get("phase"))));
+            check("job: percent parsed", ((Number) pj.get("percent")).intValue() == 45);
+            check("job: findings_count parsed", ((Number) pj.get("findings_count")).intValue() == 2);
+            check("job: open_ports parsed", ((Number) pj.get("open_ports")).intValue() == 5);
+
+            // 12b. End-to-end: pollJob() through the real client+mock must produce a
+            //      structured snapshot with a composed progress line (never "{phase=…}").
+            McpClient.JobSnapshot snap = client.pollJob("job_15ec8c26d3");
+            check("pollJob: state=running", "running".equals(snap.state));
+            check("pollJob: phase parsed", "Validating targets...".equals(snap.phase));
+            check("pollJob: percent=45", snap.percent != null && Math.round(snap.percent) == 45);
+            check("pollJob: findingsCount=2", snap.findingsCount != null && snap.findingsCount == 2);
+            check("pollJob: openPorts=5", snap.openPorts != null && snap.openPorts == 5);
+            check("pollJob: progress line composed (no object garbage)",
+                    snap.progress != null && snap.progress.contains("Validating targets")
+                            && snap.progress.contains("45%") && !snap.progress.contains("{phase"));
+
+            // 13. Port parsing (for the port-table visualization).
+            String portText = "$ /usr/local/bin/python /app/insomnia.py portscan -t h\n[exit=0]\n"
+                    + "22/tcp   open   ssh      OpenSSH 8.2\n"
+                    + "80/tcp   open   http     nginx 1.18\n"
+                    + "443/tcp  open   https\n"
+                    + "3306/tcp filtered mysql\n";
+            java.util.List<OutputFormatter.Port> parsedPorts = OutputFormatter.parsePorts(portText);
+            check("ports: parsed 4", parsedPorts.size() == 4);
+            check("ports: 22 ssh open w/ version", parsedPorts.get(0).port == 22
+                    && parsedPorts.get(0).state.equals("open")
+                    && parsedPorts.get(0).service.equals("ssh")
+                    && parsedPorts.get(0).version.equals("OpenSSH 8.2"));
+            check("ports: sorted ascending", parsedPorts.get(0).port < parsedPorts.get(3).port);
+            check("ports: simple table row",
+                    OutputFormatter.parsePorts("PORT STATE SERVICE\n8080 open http-proxy\n").size() == 1);
+
+            // 14. ResultVizPanel severity counts (drives the severity bar).
+            java.util.List<java.util.Map<String,Object>> vf = new java.util.ArrayList<>();
+            vf.add(java.util.Map.of("severity", "critical", "title", "a"));
+            vf.add(java.util.Map.of("severity", "critical", "title", "b"));
+            vf.add(java.util.Map.of("severity", "low", "title", "c"));
+            java.util.Map<String,Integer> vc = ResultVizPanel.severityCounts(vf);
+            check("viz: severityCounts critical=2", vc.get("critical") == 2);
+            check("viz: severityCounts low=1", vc.get("low") == 1);
+            check("viz: severityCounts drops empty (no high)", !vc.containsKey("high"));
+
+            // 15. Structured progress now carries severities + error_detected.
+            String jobSev = "{\"state\":\"running\",\"elapsed_s\":5,\"progress\":{"
+                    + "\"phase\":\"Scanning\",\"findings_count\":3,\"open_ports\":0,\"percent\":null,"
+                    + "\"severities\":{\"HIGH\":2,\"LOW\":1},\"error_detected\":true}}";
+            Object jp = Json.parse(jobSev);
+            @SuppressWarnings("unchecked")
+            java.util.Map<String,Object> jpm = (java.util.Map<String,Object>) jp;
+            @SuppressWarnings("unchecked")
+            java.util.Map<String,Object> jpp = (java.util.Map<String,Object>) jpm.get("progress");
+            check("job: severities HIGH=2", ((Number)((java.util.Map<?,?>)jpp.get("severities")).get("HIGH")).intValue() == 2);
+            check("job: error_detected true", Boolean.TRUE.equals(jpp.get("error_detected")));
 
             System.out.println("\nlast request body: " + lastBody);
         } catch (Throwable t) {

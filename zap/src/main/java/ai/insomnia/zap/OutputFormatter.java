@@ -1,5 +1,10 @@
 package ai.insomnia.zap;
 
+import java.util.ArrayList;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Set;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
@@ -104,6 +109,74 @@ public final class OutputFormatter {
             Pattern.compile("^\\s*\\[\\+\\]\\s*(Total:[^\\n]+)", Pattern.MULTILINE);
     private static final Pattern SECTION_COUNT =
             Pattern.compile("^\\s*([A-Za-z][\\w ]+\\(\\d+\\)):", Pattern.MULTILINE);
+
+    // ------------------------------------------------------------- port parsing
+
+    /** One parsed open-port row for the port table visualization. */
+    public static final class Port {
+        public final int port;
+        public final String proto;
+        public final String state;
+        public final String service;
+        public final String version;
+        Port(int port, String proto, String state, String service, String version) {
+            this.port = port; this.proto = proto; this.state = state;
+            this.service = service; this.version = version;
+        }
+    }
+
+    private static final Pattern NMAP_ROW = Pattern.compile(
+            "^\\[?[-+*]?\\]?\\s*(\\d{1,5})/(tcp|udp)\\s+(open|filtered|closed|open\\|filtered)\\s+(\\S+)?\\s*(.*)$",
+            Pattern.CASE_INSENSITIVE);
+    private static final Pattern TABLE_ROW = Pattern.compile(
+            "^(\\d{1,5})\\s+(open|filtered|closed)\\s+([A-Za-z0-9._-]+)\\s*(.*)$",
+            Pattern.CASE_INSENSITIVE);
+    private static final Pattern BRACKET_PORT = Pattern.compile(
+            "\\bport[:\\s]+(\\d{1,5})\\b.*?\\bopen\\b.*?\\(([^)]+)\\)", Pattern.CASE_INSENSITIVE);
+
+    /**
+     * Parse a port-scan / network result (CLI text) into structured rows for a
+     * table. Best-effort: returns an empty list when nothing port-table-like is
+     * found. Mirror of the Caido parsePorts().
+     */
+    public static List<Port> parsePorts(String raw) {
+        List<Port> rows = new ArrayList<>();
+        if (raw == null || raw.isEmpty()) return rows;
+        Set<String> seen = new LinkedHashSet<>();
+        for (String line : clean(raw).split("\n")) {
+            String s = line.strip();
+            if (s.isEmpty()) continue;
+            Matcher m = NMAP_ROW.matcher(s);
+            if (m.matches()) {
+                addPort(rows, seen, m.group(1), m.group(2).toLowerCase(),
+                        m.group(3).toLowerCase().split("\\|")[0], m.group(4), m.group(5));
+                continue;
+            }
+            m = TABLE_ROW.matcher(s);
+            if (m.matches()) {
+                addPort(rows, seen, m.group(1), "tcp", m.group(2).toLowerCase(), m.group(3), m.group(4));
+                continue;
+            }
+            m = BRACKET_PORT.matcher(s);
+            if (m.find()) {
+                addPort(rows, seen, m.group(1), "tcp", "open", m.group(2), "");
+            }
+        }
+        rows.sort((a, b) -> Integer.compare(a.port, b.port));
+        return rows;
+    }
+
+    private static void addPort(List<Port> rows, Set<String> seen, String portS, String proto,
+                                String state, String service, String version) {
+        int port;
+        try { port = Integer.parseInt(portS); } catch (NumberFormatException e) { return; }
+        if (port < 1 || port > 65535) return;
+        String key = port + "/" + proto;
+        if (!seen.add(key)) return;
+        rows.add(new Port(port, proto, state == null || state.isEmpty() ? "open" : state,
+                service == null ? "" : service.strip(),
+                version == null ? "" : version.strip()));
+    }
 
     /** A one-line summary for the status bar (best-effort). */
     public static String summarize(String cleanedText, int findingCount) {
