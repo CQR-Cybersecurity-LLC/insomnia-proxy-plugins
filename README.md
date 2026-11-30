@@ -118,6 +118,14 @@ Right‑click any captured request → **Send to Insomnia** → pick a categoriz
 </tr>
 </table>
 
+Results come back as a **rich visualization** — a severity breakdown, expandable
+finding cards (with a confidence meter, CVE/CWE/module tags and evidence), a
+live scan panel while a job runs, and an open‑ports table — not a raw text dump:
+
+<p align="center">
+  <img src="assets/viz-findings.png" alt="Insomnia plugin result visualization: severity breakdown bar and finding cards with confidence meters" width="760">
+</p>
+
 ---
 
 ## Features (all three plugins)
